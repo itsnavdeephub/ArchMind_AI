@@ -1,0 +1,9 @@
+item_key,label,unit,rate_low,rate_expected,rate_high,currency,source,effective_date,status,notes
+concrete,Reinforced Concrete,m3,,,,,UNVERIFIED — replace with dated local SOR/market quote,,UNVERIFIED,Include formwork and curing basis in source notes
+steel,Reinforcement Steel,kg,,,,,UNVERIFIED — replace with dated local SOR/market quote,,UNVERIFIED,Include bending and tying labor if bundled
+masonry,Wall Masonry,m3,,,,,UNVERIFIED — replace with dated local SOR/market quote,,UNVERIFIED,Specify brick/AAC block type in source notes
+plaster,Cement Plaster,m2,,,,,UNVERIFIED — replace with dated local SOR/market quote,,UNVERIFIED,Specify internal/external coat thickness
+flooring,Flooring,m2,,,,,UNVERIFIED — replace with dated local SOR/market quote,,UNVERIFIED,Specify tile/stone material and laying labor
+paint,Wall and Ceiling Paint,m2,,,,,UNVERIFIED — replace with dated local SOR/market quote,,UNVERIFIED,Specify primer/putty and coat count
+doors,Doors (frame + shutter),count,,,,,UNVERIFIED — replace with dated local SOR/market quote,,UNVERIFIED,Composite per-opening rate placeholder
+windows,Windows and Ventilators,count,,,,,UNVERIFIED — replace with dated local SOR/market quote,,UNVERIFIED,Composite per-opening rate placeholder

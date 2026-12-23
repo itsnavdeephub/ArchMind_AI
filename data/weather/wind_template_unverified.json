@@ -1,0 +1,11 @@
+{
+  "source": "UNVERIFIED — configure a licensed weather source (e.g., ERA5/Copernicus, NOAA ISD, IMD, or licensed Meteostat dataset)",
+  "license": "UNSPECIFIED",
+  "effective_date": null,
+  "status": "UNVERIFIED",
+  "station_name": null,
+  "prevailing_from_deg": null,
+  "prevailing_sector": null,
+  "avg_speed_ms": null,
+  "notes": "No prevailing wind values are invented here. Populate from a licensed weather source with citation, license, and date."
+}

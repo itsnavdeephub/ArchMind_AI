@@ -1,0 +1,1448 @@
+{
+  "schema_version": "1.0.0",
+  "unit": "mm",
+  "project": {
+    "id": "proj_courtyard_l",
+    "name": "Courtyard L-Shape Two-Floor Concept",
+    "description": "Corner-plot house featuring an L-shaped living room around an open-to-sky central courtyard.",
+    "jurisdiction": null,
+    "client_name": "Sample Household C",
+    "review_status": "draft",
+    "created_at": "2026-12-22T10:00:00Z",
+    "updated_at": "2026-12-22T10:00:00Z"
+  },
+  "plot": {
+    "width_mm": 15000,
+    "depth_mm": 18000,
+    "road_side": "north",
+    "secondary_road_sides": [
+      "west"
+    ],
+    "road_width_mm": 12000,
+    "north_direction_deg": 180.0,
+    "setbacks_mm": {
+      "north_mm": 3000,
+      "south_mm": 2000,
+      "east_mm": 1500,
+      "west_mm": 2500,
+      "source_ref": {
+        "status": "UNVERIFIED",
+        "source": "Sample fixture placeholder — no city bylaw file loaded",
+        "effective_date": null,
+        "notes": "Placeholder corner-plot setbacks for schema testing only; do not use for construction."
+      }
+    },
+    "buildable_polygon": [
+      {
+        "x": 2500,
+        "y": 2000
+      },
+      {
+        "x": 13500,
+        "y": 2000
+      },
+      {
+        "x": 13500,
+        "y": 15000
+      },
+      {
+        "x": 2500,
+        "y": 15000
+      }
+    ]
+  },
+  "requirements": {
+    "family_size": 6,
+    "max_floors": 2,
+    "bedrooms": 3,
+    "bathrooms": 2,
+    "parking_spaces": 0,
+    "accessible_ground_floor": true,
+    "orientation_notes": [
+      "Corner plot fronting north and west roads; courtyard open to sky on floor 1."
+    ],
+    "room_program": [
+      {
+        "room_type": "courtyard",
+        "count": 1,
+        "preferred_floor": 0,
+        "min_area_mm2": 16000000,
+        "min_width_mm": null,
+        "adjacent_to": [],
+        "needs_exterior_wall": false
+      },
+      {
+        "room_type": "living",
+        "count": 1,
+        "preferred_floor": 0,
+        "min_area_mm2": null,
+        "min_width_mm": null,
+        "adjacent_to": [
+          "courtyard",
+          "dining"
+        ],
+        "needs_exterior_wall": false
+      },
+      {
+        "room_type": "puja",
+        "count": 1,
+        "preferred_floor": 0,
+        "min_area_mm2": null,
+        "min_width_mm": null,
+        "adjacent_to": [],
+        "needs_exterior_wall": false
+      },
+      {
+        "room_type": "bedroom",
+        "count": 2,
+        "preferred_floor": null,
+        "min_area_mm2": null,
+        "min_width_mm": null,
+        "adjacent_to": [],
+        "needs_exterior_wall": true
+      },
+      {
+        "room_type": "master_bedroom",
+        "count": 1,
+        "preferred_floor": 1,
+        "min_area_mm2": null,
+        "min_width_mm": null,
+        "adjacent_to": [],
+        "needs_exterior_wall": true
+      }
+    ],
+    "budget_limit": null,
+    "budget_currency": null,
+    "budget_source_ref": null,
+    "notes": null
+  },
+  "floors": [
+    {
+      "id": "c0_floor_0",
+      "index": 0,
+      "name": "Ground Floor",
+      "elevation_mm": 600,
+      "floor_to_floor_height_mm": 3400,
+      "slab_thickness_mm": 200,
+      "ceiling_height_mm": 3200,
+      "rooms": [
+        {
+          "id": "c0_foyer",
+          "name": "Entry Foyer",
+          "room_type": "foyer",
+          "polygon": [
+            {
+              "x": 2600,
+              "y": 12500
+            },
+            {
+              "x": 7000,
+              "y": 12500
+            },
+            {
+              "x": 7000,
+              "y": 14900
+            },
+            {
+              "x": 2600,
+              "y": 14900
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c0_puja",
+          "name": "Puja Room",
+          "room_type": "puja",
+          "polygon": [
+            {
+              "x": 7000,
+              "y": 12500
+            },
+            {
+              "x": 10000,
+              "y": 12500
+            },
+            {
+              "x": 10000,
+              "y": 14900
+            },
+            {
+              "x": 7000,
+              "y": 14900
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c0_stair",
+          "name": "Staircase Core",
+          "room_type": "staircase",
+          "polygon": [
+            {
+              "x": 10000,
+              "y": 12500
+            },
+            {
+              "x": 13400,
+              "y": 12500
+            },
+            {
+              "x": 13400,
+              "y": 14900
+            },
+            {
+              "x": 10000,
+              "y": 14900
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c0_living",
+          "name": "L-Shaped Living",
+          "room_type": "living",
+          "polygon": [
+            {
+              "x": 2600,
+              "y": 6500
+            },
+            {
+              "x": 6000,
+              "y": 6500
+            },
+            {
+              "x": 6000,
+              "y": 10500
+            },
+            {
+              "x": 10000,
+              "y": 10500
+            },
+            {
+              "x": 10000,
+              "y": 12500
+            },
+            {
+              "x": 2600,
+              "y": 12500
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c0_courtyard",
+          "name": "Central Courtyard",
+          "room_type": "courtyard",
+          "polygon": [
+            {
+              "x": 6000,
+              "y": 6500
+            },
+            {
+              "x": 10000,
+              "y": 6500
+            },
+            {
+              "x": 10000,
+              "y": 10500
+            },
+            {
+              "x": 6000,
+              "y": 10500
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": true,
+          "notes": null
+        },
+        {
+          "id": "c0_dining",
+          "name": "Dining Hall",
+          "room_type": "dining",
+          "polygon": [
+            {
+              "x": 10000,
+              "y": 9500
+            },
+            {
+              "x": 13400,
+              "y": 9500
+            },
+            {
+              "x": 13400,
+              "y": 12500
+            },
+            {
+              "x": 10000,
+              "y": 12500
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c0_kitchen",
+          "name": "Kitchen",
+          "room_type": "kitchen",
+          "polygon": [
+            {
+              "x": 10000,
+              "y": 6500
+            },
+            {
+              "x": 13400,
+              "y": 6500
+            },
+            {
+              "x": 13400,
+              "y": 9500
+            },
+            {
+              "x": 10000,
+              "y": 9500
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c0_bed1",
+          "name": "South Bedroom",
+          "room_type": "bedroom",
+          "polygon": [
+            {
+              "x": 2600,
+              "y": 2100
+            },
+            {
+              "x": 7000,
+              "y": 2100
+            },
+            {
+              "x": 7000,
+              "y": 6500
+            },
+            {
+              "x": 2600,
+              "y": 6500
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c0_bath1",
+          "name": "South Bathroom",
+          "room_type": "bathroom",
+          "polygon": [
+            {
+              "x": 7000,
+              "y": 2100
+            },
+            {
+              "x": 10000,
+              "y": 2100
+            },
+            {
+              "x": 10000,
+              "y": 6500
+            },
+            {
+              "x": 7000,
+              "y": 6500
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c0_utility",
+          "name": "Rear Utility",
+          "room_type": "utility",
+          "polygon": [
+            {
+              "x": 10000,
+              "y": 2100
+            },
+            {
+              "x": 13400,
+              "y": 2100
+            },
+            {
+              "x": 13400,
+              "y": 6500
+            },
+            {
+              "x": 10000,
+              "y": 6500
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        }
+      ],
+      "walls": [
+        {
+          "id": "c0_w_south",
+          "kind": "exterior",
+          "start": {
+            "x": 2600,
+            "y": 2100
+          },
+          "end": {
+            "x": 13400,
+            "y": 2100
+          },
+          "thickness_mm": 200,
+          "height_mm": 3200,
+          "is_load_bearing": true,
+          "room_ids": [
+            "c0_bed1",
+            "c0_bath1",
+            "c0_utility"
+          ]
+        },
+        {
+          "id": "c0_w_east",
+          "kind": "exterior",
+          "start": {
+            "x": 13400,
+            "y": 2100
+          },
+          "end": {
+            "x": 13400,
+            "y": 14900
+          },
+          "thickness_mm": 200,
+          "height_mm": 3200,
+          "is_load_bearing": true,
+          "room_ids": [
+            "c0_utility",
+            "c0_kitchen",
+            "c0_dining",
+            "c0_stair"
+          ]
+        },
+        {
+          "id": "c0_w_north",
+          "kind": "exterior",
+          "start": {
+            "x": 2600,
+            "y": 14900
+          },
+          "end": {
+            "x": 13400,
+            "y": 14900
+          },
+          "thickness_mm": 200,
+          "height_mm": 3200,
+          "is_load_bearing": true,
+          "room_ids": [
+            "c0_foyer",
+            "c0_puja",
+            "c0_stair"
+          ]
+        },
+        {
+          "id": "c0_w_west",
+          "kind": "exterior",
+          "start": {
+            "x": 2600,
+            "y": 2100
+          },
+          "end": {
+            "x": 2600,
+            "y": 14900
+          },
+          "thickness_mm": 200,
+          "height_mm": 3200,
+          "is_load_bearing": true,
+          "room_ids": [
+            "c0_bed1",
+            "c0_living",
+            "c0_foyer"
+          ]
+        },
+        {
+          "id": "c0_w_y12500",
+          "kind": "interior",
+          "start": {
+            "x": 2600,
+            "y": 12500
+          },
+          "end": {
+            "x": 13400,
+            "y": 12500
+          },
+          "thickness_mm": 100,
+          "height_mm": 3200,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c0_foyer",
+            "c0_puja",
+            "c0_stair",
+            "c0_living",
+            "c0_dining"
+          ]
+        },
+        {
+          "id": "c0_w_y6500",
+          "kind": "interior",
+          "start": {
+            "x": 2600,
+            "y": 6500
+          },
+          "end": {
+            "x": 13400,
+            "y": 6500
+          },
+          "thickness_mm": 100,
+          "height_mm": 3200,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c0_living",
+            "c0_courtyard",
+            "c0_kitchen",
+            "c0_bed1",
+            "c0_bath1",
+            "c0_utility"
+          ]
+        },
+        {
+          "id": "c0_w_x10000",
+          "kind": "interior",
+          "start": {
+            "x": 10000,
+            "y": 2100
+          },
+          "end": {
+            "x": 10000,
+            "y": 14900
+          },
+          "thickness_mm": 100,
+          "height_mm": 3200,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c0_utility",
+            "c0_bath1",
+            "c0_kitchen",
+            "c0_courtyard",
+            "c0_dining",
+            "c0_living",
+            "c0_stair",
+            "c0_puja"
+          ]
+        },
+        {
+          "id": "c0_w_foy_puja",
+          "kind": "interior",
+          "start": {
+            "x": 7000,
+            "y": 12500
+          },
+          "end": {
+            "x": 7000,
+            "y": 14900
+          },
+          "thickness_mm": 100,
+          "height_mm": 3200,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c0_foyer",
+            "c0_puja"
+          ]
+        },
+        {
+          "id": "c0_w_court_w",
+          "kind": "interior",
+          "start": {
+            "x": 6000,
+            "y": 6500
+          },
+          "end": {
+            "x": 6000,
+            "y": 10500
+          },
+          "thickness_mm": 100,
+          "height_mm": 3200,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c0_living",
+            "c0_courtyard"
+          ]
+        },
+        {
+          "id": "c0_w_court_n",
+          "kind": "interior",
+          "start": {
+            "x": 6000,
+            "y": 10500
+          },
+          "end": {
+            "x": 10000,
+            "y": 10500
+          },
+          "thickness_mm": 100,
+          "height_mm": 3200,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c0_living",
+            "c0_courtyard"
+          ]
+        },
+        {
+          "id": "c0_w_din_kit",
+          "kind": "interior",
+          "start": {
+            "x": 10000,
+            "y": 9500
+          },
+          "end": {
+            "x": 13400,
+            "y": 9500
+          },
+          "thickness_mm": 100,
+          "height_mm": 3200,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c0_dining",
+            "c0_kitchen"
+          ]
+        },
+        {
+          "id": "c0_w_bed_bath",
+          "kind": "interior",
+          "start": {
+            "x": 7000,
+            "y": 2100
+          },
+          "end": {
+            "x": 7000,
+            "y": 6500
+          },
+          "thickness_mm": 100,
+          "height_mm": 3200,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c0_bed1",
+            "c0_bath1"
+          ]
+        }
+      ],
+      "doors": [
+        {
+          "id": "c0_d_main",
+          "wall_id": "c0_w_north",
+          "door_type": "main_entry",
+          "offset_mm": 1600,
+          "width_mm": 1200,
+          "height_mm": 2200,
+          "swing": "inward_right",
+          "from_room_id": null,
+          "to_room_id": "c0_foyer"
+        },
+        {
+          "id": "c0_d_foy_puja",
+          "wall_id": "c0_w_foy_puja",
+          "door_type": "double",
+          "offset_mm": 700,
+          "width_mm": 1000,
+          "height_mm": 2100,
+          "swing": "inward_left",
+          "from_room_id": "c0_foyer",
+          "to_room_id": "c0_puja"
+        },
+        {
+          "id": "c0_d_foy_liv",
+          "wall_id": "c0_w_y12500",
+          "door_type": "double",
+          "offset_mm": 1500,
+          "width_mm": 1400,
+          "height_mm": 2200,
+          "swing": "none",
+          "from_room_id": "c0_foyer",
+          "to_room_id": "c0_living"
+        },
+        {
+          "id": "c0_d_liv_court",
+          "wall_id": "c0_w_court_w",
+          "door_type": "sliding",
+          "offset_mm": 1000,
+          "width_mm": 2000,
+          "height_mm": 2200,
+          "swing": "sliding",
+          "from_room_id": "c0_living",
+          "to_room_id": "c0_courtyard"
+        },
+        {
+          "id": "c0_d_liv_din",
+          "wall_id": "c0_w_x10000",
+          "door_type": "double",
+          "offset_mm": 8700,
+          "width_mm": 1200,
+          "height_mm": 2100,
+          "swing": "none",
+          "from_room_id": "c0_living",
+          "to_room_id": "c0_dining"
+        },
+        {
+          "id": "c0_d_din_stair",
+          "wall_id": "c0_w_y12500",
+          "door_type": "interior",
+          "offset_mm": 8400,
+          "width_mm": 1000,
+          "height_mm": 2100,
+          "swing": "none",
+          "from_room_id": "c0_dining",
+          "to_room_id": "c0_stair"
+        },
+        {
+          "id": "c0_d_din_kit",
+          "wall_id": "c0_w_din_kit",
+          "door_type": "interior",
+          "offset_mm": 1200,
+          "width_mm": 900,
+          "height_mm": 2100,
+          "swing": "inward_left",
+          "from_room_id": "c0_dining",
+          "to_room_id": "c0_kitchen"
+        },
+        {
+          "id": "c0_d_kit_util",
+          "wall_id": "c0_w_y6500",
+          "door_type": "interior",
+          "offset_mm": 8500,
+          "width_mm": 850,
+          "height_mm": 2100,
+          "swing": "inward_right",
+          "from_room_id": "c0_kitchen",
+          "to_room_id": "c0_utility"
+        },
+        {
+          "id": "c0_d_liv_bed1",
+          "wall_id": "c0_w_y6500",
+          "door_type": "interior",
+          "offset_mm": 1400,
+          "width_mm": 950,
+          "height_mm": 2100,
+          "swing": "inward_left",
+          "from_room_id": "c0_living",
+          "to_room_id": "c0_bed1"
+        },
+        {
+          "id": "c0_d_bed1_bath1",
+          "wall_id": "c0_w_bed_bath",
+          "door_type": "bathroom",
+          "offset_mm": 2400,
+          "width_mm": 800,
+          "height_mm": 2100,
+          "swing": "inward_right",
+          "from_room_id": "c0_bed1",
+          "to_room_id": "c0_bath1"
+        }
+      ],
+      "windows": [
+        {
+          "id": "c0_win_liv_w",
+          "wall_id": "c0_w_west",
+          "window_type": "sliding",
+          "offset_mm": 6500,
+          "width_mm": 2200,
+          "height_mm": 1400,
+          "sill_height_mm": 750,
+          "room_id": "c0_living"
+        },
+        {
+          "id": "c0_win_bed1_w",
+          "wall_id": "c0_w_west",
+          "window_type": "sliding",
+          "offset_mm": 1400,
+          "width_mm": 1800,
+          "height_mm": 1200,
+          "sill_height_mm": 900,
+          "room_id": "c0_bed1"
+        },
+        {
+          "id": "c0_win_bath1_s",
+          "wall_id": "c0_w_south",
+          "window_type": "ventilator",
+          "offset_mm": 5600,
+          "width_mm": 600,
+          "height_mm": 500,
+          "sill_height_mm": 1950,
+          "room_id": "c0_bath1"
+        },
+        {
+          "id": "c0_win_kit_e",
+          "wall_id": "c0_w_east",
+          "window_type": "casement",
+          "offset_mm": 5200,
+          "width_mm": 1400,
+          "height_mm": 1050,
+          "sill_height_mm": 1050,
+          "room_id": "c0_kitchen"
+        },
+        {
+          "id": "c0_win_stair_n",
+          "wall_id": "c0_w_north",
+          "window_type": "fixed",
+          "offset_mm": 8600,
+          "width_mm": 1200,
+          "height_mm": 2000,
+          "sill_height_mm": 800,
+          "room_id": "c0_stair"
+        }
+      ],
+      "furniture": [
+        {
+          "id": "c0_fu_sofa",
+          "room_id": "c0_living",
+          "category": "sofa",
+          "label": "Sectional Sofa",
+          "position": {
+            "x": 4000,
+            "y": 9500
+          },
+          "width_mm": 950,
+          "depth_mm": 2600,
+          "height_mm": 850,
+          "rotation_deg": 0.0
+        },
+        {
+          "id": "c0_fu_dining",
+          "room_id": "c0_dining",
+          "category": "table",
+          "label": "Dining Table",
+          "position": {
+            "x": 11700,
+            "y": 11000
+          },
+          "width_mm": 1800,
+          "depth_mm": 1000,
+          "height_mm": 750,
+          "rotation_deg": 0.0
+        },
+        {
+          "id": "c0_fu_counter",
+          "room_id": "c0_kitchen",
+          "category": "kitchen_counter",
+          "label": "L-Counter",
+          "position": {
+            "x": 12600,
+            "y": 8000
+          },
+          "width_mm": 650,
+          "depth_mm": 2000,
+          "height_mm": 860,
+          "rotation_deg": 0.0
+        },
+        {
+          "id": "c0_fu_bed1",
+          "room_id": "c0_bed1",
+          "category": "bed",
+          "label": "Queen Bed",
+          "position": {
+            "x": 4800,
+            "y": 4000
+          },
+          "width_mm": 1600,
+          "depth_mm": 2000,
+          "height_mm": 550,
+          "rotation_deg": 0.0
+        },
+        {
+          "id": "c0_fu_wc1",
+          "room_id": "c0_bath1",
+          "category": "toilet",
+          "label": "WC",
+          "position": {
+            "x": 8500,
+            "y": 3000
+          },
+          "width_mm": 450,
+          "depth_mm": 650,
+          "height_mm": 780,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "id": "c1_floor_1",
+      "index": 1,
+      "name": "First Floor",
+      "elevation_mm": 4000,
+      "floor_to_floor_height_mm": 3200,
+      "slab_thickness_mm": 200,
+      "ceiling_height_mm": 3000,
+      "rooms": [
+        {
+          "id": "c1_bath2",
+          "name": "Upper Bathroom",
+          "room_type": "bathroom",
+          "polygon": [
+            {
+              "x": 2600,
+              "y": 8100
+            },
+            {
+              "x": 6000,
+              "y": 8100
+            },
+            {
+              "x": 6000,
+              "y": 10500
+            },
+            {
+              "x": 2600,
+              "y": 10500
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c1_bed2",
+          "name": "Bedroom 2",
+          "room_type": "bedroom",
+          "polygon": [
+            {
+              "x": 2600,
+              "y": 10500
+            },
+            {
+              "x": 6000,
+              "y": 10500
+            },
+            {
+              "x": 6000,
+              "y": 14900
+            },
+            {
+              "x": 2600,
+              "y": 14900
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c1_lounge",
+          "name": "Family Lounge",
+          "room_type": "hallway",
+          "polygon": [
+            {
+              "x": 6000,
+              "y": 10500
+            },
+            {
+              "x": 10000,
+              "y": 10500
+            },
+            {
+              "x": 10000,
+              "y": 14900
+            },
+            {
+              "x": 6000,
+              "y": 14900
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c1_stair",
+          "name": "Staircase Core",
+          "room_type": "staircase",
+          "polygon": [
+            {
+              "x": 10000,
+              "y": 12500
+            },
+            {
+              "x": 13400,
+              "y": 12500
+            },
+            {
+              "x": 13400,
+              "y": 14900
+            },
+            {
+              "x": 10000,
+              "y": 14900
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c1_master",
+          "name": "Master Suite",
+          "room_type": "master_bedroom",
+          "polygon": [
+            {
+              "x": 10000,
+              "y": 9500
+            },
+            {
+              "x": 13400,
+              "y": 9500
+            },
+            {
+              "x": 13400,
+              "y": 12500
+            },
+            {
+              "x": 10000,
+              "y": 12500
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": false,
+          "notes": null
+        },
+        {
+          "id": "c1_balcony",
+          "name": "Courtyard Balcony",
+          "room_type": "balcony",
+          "polygon": [
+            {
+              "x": 10000,
+              "y": 6500
+            },
+            {
+              "x": 13400,
+              "y": 6500
+            },
+            {
+              "x": 13400,
+              "y": 9500
+            },
+            {
+              "x": 10000,
+              "y": 9500
+            }
+          ],
+          "ceiling_height_mm": null,
+          "is_exterior": true,
+          "notes": null
+        }
+      ],
+      "walls": [
+        {
+          "id": "c1_w_north",
+          "kind": "exterior",
+          "start": {
+            "x": 2600,
+            "y": 14900
+          },
+          "end": {
+            "x": 13400,
+            "y": 14900
+          },
+          "thickness_mm": 200,
+          "height_mm": 3000,
+          "is_load_bearing": true,
+          "room_ids": [
+            "c1_bed2",
+            "c1_lounge",
+            "c1_stair"
+          ]
+        },
+        {
+          "id": "c1_w_west",
+          "kind": "exterior",
+          "start": {
+            "x": 2600,
+            "y": 8100
+          },
+          "end": {
+            "x": 2600,
+            "y": 14900
+          },
+          "thickness_mm": 200,
+          "height_mm": 3000,
+          "is_load_bearing": true,
+          "room_ids": [
+            "c1_bath2",
+            "c1_bed2"
+          ]
+        },
+        {
+          "id": "c1_w_east",
+          "kind": "exterior",
+          "start": {
+            "x": 13400,
+            "y": 6500
+          },
+          "end": {
+            "x": 13400,
+            "y": 14900
+          },
+          "thickness_mm": 200,
+          "height_mm": 3000,
+          "is_load_bearing": true,
+          "room_ids": [
+            "c1_balcony",
+            "c1_master",
+            "c1_stair"
+          ]
+        },
+        {
+          "id": "c1_w_bath_s",
+          "kind": "exterior",
+          "start": {
+            "x": 2600,
+            "y": 8100
+          },
+          "end": {
+            "x": 6000,
+            "y": 8100
+          },
+          "thickness_mm": 200,
+          "height_mm": 3000,
+          "is_load_bearing": true,
+          "room_ids": [
+            "c1_bath2"
+          ]
+        },
+        {
+          "id": "c1_w_balc_s",
+          "kind": "parapet",
+          "start": {
+            "x": 10000,
+            "y": 6500
+          },
+          "end": {
+            "x": 13400,
+            "y": 6500
+          },
+          "thickness_mm": 200,
+          "height_mm": 1200,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c1_balcony"
+          ]
+        },
+        {
+          "id": "c1_w_x6000",
+          "kind": "exterior",
+          "start": {
+            "x": 6000,
+            "y": 8100
+          },
+          "end": {
+            "x": 6000,
+            "y": 14900
+          },
+          "thickness_mm": 100,
+          "height_mm": 3000,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c1_bath2",
+            "c1_bed2",
+            "c1_lounge"
+          ]
+        },
+        {
+          "id": "c1_w_x10000",
+          "kind": "exterior",
+          "start": {
+            "x": 10000,
+            "y": 6500
+          },
+          "end": {
+            "x": 10000,
+            "y": 14900
+          },
+          "thickness_mm": 100,
+          "height_mm": 3000,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c1_balcony",
+            "c1_master",
+            "c1_stair",
+            "c1_lounge"
+          ]
+        },
+        {
+          "id": "c1_w_y10500",
+          "kind": "interior",
+          "start": {
+            "x": 2600,
+            "y": 10500
+          },
+          "end": {
+            "x": 10000,
+            "y": 10500
+          },
+          "thickness_mm": 100,
+          "height_mm": 3000,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c1_bath2",
+            "c1_bed2",
+            "c1_lounge"
+          ]
+        },
+        {
+          "id": "c1_w_y12500",
+          "kind": "interior",
+          "start": {
+            "x": 10000,
+            "y": 12500
+          },
+          "end": {
+            "x": 13400,
+            "y": 12500
+          },
+          "thickness_mm": 100,
+          "height_mm": 3000,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c1_stair",
+            "c1_master"
+          ]
+        },
+        {
+          "id": "c1_w_y9500",
+          "kind": "interior",
+          "start": {
+            "x": 10000,
+            "y": 9500
+          },
+          "end": {
+            "x": 13400,
+            "y": 9500
+          },
+          "thickness_mm": 100,
+          "height_mm": 3000,
+          "is_load_bearing": false,
+          "room_ids": [
+            "c1_master",
+            "c1_balcony"
+          ]
+        }
+      ],
+      "doors": [
+        {
+          "id": "c1_d_stair_lounge",
+          "wall_id": "c1_w_x10000",
+          "door_type": "interior",
+          "offset_mm": 6700,
+          "width_mm": 1000,
+          "height_mm": 2100,
+          "swing": "none",
+          "from_room_id": "c1_stair",
+          "to_room_id": "c1_lounge"
+        },
+        {
+          "id": "c1_d_lounge_bed2",
+          "wall_id": "c1_w_x6000",
+          "door_type": "interior",
+          "offset_mm": 3600,
+          "width_mm": 900,
+          "height_mm": 2100,
+          "swing": "inward_left",
+          "from_room_id": "c1_lounge",
+          "to_room_id": "c1_bed2"
+        },
+        {
+          "id": "c1_d_bed2_bath2",
+          "wall_id": "c1_w_y10500",
+          "door_type": "bathroom",
+          "offset_mm": 1400,
+          "width_mm": 800,
+          "height_mm": 2100,
+          "swing": "inward_right",
+          "from_room_id": "c1_bed2",
+          "to_room_id": "c1_bath2"
+        },
+        {
+          "id": "c1_d_lounge_master",
+          "wall_id": "c1_w_x10000",
+          "door_type": "interior",
+          "offset_mm": 4500,
+          "width_mm": 900,
+          "height_mm": 2100,
+          "swing": "inward_right",
+          "from_room_id": "c1_lounge",
+          "to_room_id": "c1_master"
+        },
+        {
+          "id": "c1_d_master_balc",
+          "wall_id": "c1_w_y9500",
+          "door_type": "balcony",
+          "offset_mm": 1000,
+          "width_mm": 1400,
+          "height_mm": 2100,
+          "swing": "sliding",
+          "from_room_id": "c1_master",
+          "to_room_id": "c1_balcony"
+        }
+      ],
+      "windows": [
+        {
+          "id": "c1_win_bed2",
+          "wall_id": "c1_w_north",
+          "window_type": "sliding",
+          "offset_mm": 1000,
+          "width_mm": 1600,
+          "height_mm": 1200,
+          "sill_height_mm": 900,
+          "room_id": "c1_bed2"
+        },
+        {
+          "id": "c1_win_lounge",
+          "wall_id": "c1_w_north",
+          "window_type": "sliding",
+          "offset_mm": 4600,
+          "width_mm": 1800,
+          "height_mm": 1200,
+          "sill_height_mm": 900,
+          "room_id": "c1_lounge"
+        },
+        {
+          "id": "c1_win_master",
+          "wall_id": "c1_w_east",
+          "window_type": "sliding",
+          "offset_mm": 3800,
+          "width_mm": 1500,
+          "height_mm": 1200,
+          "sill_height_mm": 900,
+          "room_id": "c1_master"
+        },
+        {
+          "id": "c1_win_bath2",
+          "wall_id": "c1_w_west",
+          "window_type": "ventilator",
+          "offset_mm": 900,
+          "width_mm": 600,
+          "height_mm": 500,
+          "sill_height_mm": 1900,
+          "room_id": "c1_bath2"
+        }
+      ],
+      "furniture": [
+        {
+          "id": "c1_fu_bed2",
+          "room_id": "c1_bed2",
+          "category": "bed",
+          "label": "Queen Bed",
+          "position": {
+            "x": 4300,
+            "y": 12800
+          },
+          "width_mm": 1600,
+          "depth_mm": 2000,
+          "height_mm": 550,
+          "rotation_deg": 0.0
+        },
+        {
+          "id": "c1_fu_master",
+          "room_id": "c1_master",
+          "category": "bed",
+          "label": "King Bed",
+          "position": {
+            "x": 11800,
+            "y": 11000
+          },
+          "width_mm": 1800,
+          "depth_mm": 2000,
+          "height_mm": 550,
+          "rotation_deg": 90.0
+        },
+        {
+          "id": "c1_fu_wc2",
+          "room_id": "c1_bath2",
+          "category": "toilet",
+          "label": "WC",
+          "position": {
+            "x": 3600,
+            "y": 9000
+          },
+          "width_mm": 450,
+          "depth_mm": 650,
+          "height_mm": 780,
+          "rotation_deg": 0.0
+        },
+        {
+          "id": "c1_fu_sofa",
+          "room_id": "c1_lounge",
+          "category": "sofa",
+          "label": "Lounge Sofa",
+          "position": {
+            "x": 8000,
+            "y": 12700
+          },
+          "width_mm": 2000,
+          "depth_mm": 900,
+          "height_mm": 850,
+          "rotation_deg": 0.0
+        }
+      ]
+    }
+  ],
+  "stairs": [
+    {
+      "id": "c_stair_main",
+      "name": "U-Shaped Courtyard Stair",
+      "stair_type": "u_shaped",
+      "footprint": [
+        {
+          "x": 10200,
+          "y": 12700
+        },
+        {
+          "x": 13200,
+          "y": 12700
+        },
+        {
+          "x": 13200,
+          "y": 14700
+        },
+        {
+          "x": 10200,
+          "y": 14700
+        }
+      ],
+      "from_floor_index": 0,
+      "to_floor_index": 1,
+      "from_room_id": "c0_stair",
+      "to_room_id": "c1_stair",
+      "width_mm": 1000,
+      "riser_count": 20,
+      "riser_height_mm": 170,
+      "tread_depth_mm": 250,
+      "landing_depth_mm": 1000
+    }
+  ],
+  "versions": [
+    {
+      "version": 1,
+      "parent_version": null,
+      "created_at": "2026-12-22T10:00:00Z",
+      "author": "archmind-fixture-author",
+      "summary": "Initial courtyard L-shape two-floor concept.",
+      "change_commands": []
+    }
+  ]
+}

@@ -1,0 +1,205 @@
+schema_version: "1.0.0"
+jurisdiction: "UNSPECIFIED"
+source_document: "UNVERIFIED — replace with official [city] building bylaw document"
+date_checked: null
+notes: >-
+  Template bylaw file containing all v1 rule categories. No threshold values are
+  invented here; every rule stays UNVERIFIED until populated from a cited official
+  document with clause number, date_checked (YYYY-MM-DD), and verified: true.
+
+rules:
+  - id: setback_front_min
+    category: setbacks
+    check: setback_front_min
+    description: Minimum setback inward from the primary road-facing plot edge.
+    value: null
+    unit: mm
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+
+  - id: setback_rear_min
+    category: setbacks
+    check: setback_rear_min
+    description: Minimum setback inward from the rear plot edge.
+    value: null
+    unit: mm
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+
+  - id: setback_side_min
+    category: setbacks
+    check: setback_side_min
+    description: Minimum setback inward from each non-road side plot edge.
+    value: null
+    unit: mm
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+
+  - id: ground_coverage_max
+    category: ground_coverage
+    check: ground_coverage_max
+    description: Maximum ground-floor building coverage as percentage of plot area.
+    value: null
+    unit: percent
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+    include_exterior_spaces: false
+
+  - id: far_max
+    category: far
+    check: far_max
+    description: Maximum floor area ratio (total built floor area divided by plot area).
+    value: null
+    unit: ratio
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+    include_exterior_spaces: false
+
+  - id: building_height_max
+    category: height
+    check: building_height_max
+    description: Maximum building height above plot datum (0 mm).
+    value: null
+    unit: mm
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+
+  - id: min_area_habitable
+    category: min_room_size
+    check: min_room_area
+    description: Minimum floor area for habitable rooms (living, bedroom, master_bedroom, study).
+    value: null
+    unit: m2
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+    room_types: [living, bedroom, master_bedroom, study]
+
+  - id: min_width_habitable
+    category: min_room_size
+    check: min_room_width
+    description: Minimum bounding-box width for habitable rooms.
+    value: null
+    unit: mm
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+    room_types: [living, bedroom, master_bedroom, study]
+
+  - id: min_area_kitchen
+    category: min_room_size
+    check: min_room_area
+    description: Minimum floor area for kitchens.
+    value: null
+    unit: m2
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+    room_types: [kitchen]
+
+  - id: min_width_kitchen
+    category: min_room_size
+    check: min_room_width
+    description: Minimum bounding-box width for kitchens.
+    value: null
+    unit: mm
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+    room_types: [kitchen]
+
+  - id: min_area_bathroom
+    category: min_room_size
+    check: min_room_area
+    description: Minimum floor area for bathrooms.
+    value: null
+    unit: m2
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+    room_types: [bathroom]
+
+  - id: min_width_bathroom
+    category: min_room_size
+    check: min_room_width
+    description: Minimum bounding-box width for bathrooms.
+    value: null
+    unit: mm
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+    room_types: [bathroom]
+
+  - id: ventilation_opening_ratio_min
+    category: ventilation
+    check: ventilation_opening_ratio_min
+    description: Minimum window/ventilator opening area relative to room floor area.
+    value: null
+    unit: percent
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+    room_types: [living, bedroom, master_bedroom, kitchen, bathroom, study]
+
+  - id: stair_width_min
+    category: stair
+    check: stair_width_min
+    description: Minimum clear width of each staircase flight.
+    value: null
+    unit: mm
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+
+  - id: stair_riser_height_max
+    category: stair
+    check: stair_riser_height_max
+    description: Maximum stair riser height.
+    value: null
+    unit: mm
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+
+  - id: stair_tread_depth_min
+    category: stair
+    check: stair_tread_depth_min
+    description: Minimum stair tread depth.
+    value: null
+    unit: mm
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false
+
+  - id: parking_spaces_min
+    category: parking
+    check: parking_spaces_min
+    description: Minimum on-plot car parking spaces.
+    value: null
+    unit: spaces
+    source_document: "UNVERIFIED — [city] building bylaws"
+    clause: "UNSPECIFIED"
+    date_checked: null
+    verified: false

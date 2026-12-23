@@ -1,0 +1,9 @@
+item_key,label,unit,rate_low,rate_expected,rate_high,currency,source,effective_date,status,notes
+concrete,Reinforced Concrete,m3,5000,6000,7000,INR,SYNTHETIC TEST RATE ONLY (not market pricing),2026-12-22,VERIFIED,Unit test fixture
+steel,Reinforcement Steel,kg,60,70,80,INR,SYNTHETIC TEST RATE ONLY (not market pricing),2026-12-22,VERIFIED,Unit test fixture
+masonry,Wall Masonry,m3,4000,5000,6000,INR,SYNTHETIC TEST RATE ONLY (not market pricing),2026-12-22,VERIFIED,Unit test fixture
+plaster,Cement Plaster,m2,200,250,300,INR,SYNTHETIC TEST RATE ONLY (not market pricing),2026-12-22,VERIFIED,Unit test fixture
+flooring,Flooring,m2,800,1000,1200,INR,SYNTHETIC TEST RATE ONLY (not market pricing),2026-12-22,VERIFIED,Unit test fixture
+paint,Wall and Ceiling Paint,m2,100,120,150,INR,SYNTHETIC TEST RATE ONLY (not market pricing),2026-12-22,VERIFIED,Unit test fixture
+doors,Doors (frame + shutter),count,8000,10000,12000,INR,SYNTHETIC TEST RATE ONLY (not market pricing),2026-12-22,VERIFIED,Unit test fixture
+windows,Windows and Ventilators,count,6000,8000,10000,INR,SYNTHETIC TEST RATE ONLY (not market pricing),2026-12-22,VERIFIED,Unit test fixture

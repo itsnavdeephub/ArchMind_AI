@@ -1,0 +1,1394 @@
+{
+  "$defs": {
+    "Door": {
+      "additionalProperties": false,
+      "description": "Door opening hosted on a wall, linking two rooms or a room and the exterior.",
+      "properties": {
+        "id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "wall_id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Wall Id",
+          "type": "string"
+        },
+        "door_type": {
+          "$ref": "#/$defs/DoorType"
+        },
+        "offset_mm": {
+          "description": "Distance from wall.start along the wall axis to the start of the opening in mm.",
+          "minimum": 0,
+          "title": "Offset Mm",
+          "type": "integer"
+        },
+        "width_mm": {
+          "description": "Strictly positive dimension in integer millimetres (mm).",
+          "exclusiveMinimum": 0,
+          "title": "Width Mm",
+          "type": "integer"
+        },
+        "height_mm": {
+          "description": "Strictly positive dimension in integer millimetres (mm).",
+          "exclusiveMinimum": 0,
+          "title": "Height Mm",
+          "type": "integer"
+        },
+        "swing": {
+          "$ref": "#/$defs/SwingDirection",
+          "default": "inward_left"
+        },
+        "from_room_id": {
+          "anyOf": [
+            {
+              "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Room ID on one side of the door; null denotes the exterior.",
+          "title": "From Room Id"
+        },
+        "to_room_id": {
+          "anyOf": [
+            {
+              "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Room ID on the opposite side of the door; null denotes the exterior.",
+          "title": "To Room Id"
+        }
+      },
+      "required": [
+        "id",
+        "wall_id",
+        "door_type",
+        "offset_mm",
+        "width_mm",
+        "height_mm"
+      ],
+      "title": "Door",
+      "type": "object"
+    },
+    "DoorType": {
+      "description": "Door classification.",
+      "enum": [
+        "main_entry",
+        "interior",
+        "sliding",
+        "double",
+        "bathroom",
+        "balcony"
+      ],
+      "title": "DoorType",
+      "type": "string"
+    },
+    "Floor": {
+      "additionalProperties": false,
+      "description": "Single building storey containing its rooms, walls, openings, and furniture.",
+      "properties": {
+        "id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "index": {
+          "description": "0 = ground floor, 1 = first floor.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "elevation_mm": {
+          "description": "Floor finish level relative to plot datum (0 mm).",
+          "title": "Elevation Mm",
+          "type": "integer"
+        },
+        "floor_to_floor_height_mm": {
+          "description": "Strictly positive dimension in integer millimetres (mm).",
+          "exclusiveMinimum": 0,
+          "title": "Floor To Floor Height Mm",
+          "type": "integer"
+        },
+        "slab_thickness_mm": {
+          "description": "Strictly positive dimension in integer millimetres (mm).",
+          "exclusiveMinimum": 0,
+          "title": "Slab Thickness Mm",
+          "type": "integer"
+        },
+        "ceiling_height_mm": {
+          "description": "Strictly positive dimension in integer millimetres (mm).",
+          "exclusiveMinimum": 0,
+          "title": "Ceiling Height Mm",
+          "type": "integer"
+        },
+        "rooms": {
+          "items": {
+            "$ref": "#/$defs/Room"
+          },
+          "title": "Rooms",
+          "type": "array"
+        },
+        "walls": {
+          "items": {
+            "$ref": "#/$defs/Wall"
+          },
+          "title": "Walls",
+          "type": "array"
+        },
+        "doors": {
+          "items": {
+            "$ref": "#/$defs/Door"
+          },
+          "title": "Doors",
+          "type": "array"
+        },
+        "windows": {
+          "items": {
+            "$ref": "#/$defs/Window"
+          },
+          "title": "Windows",
+          "type": "array"
+        },
+        "furniture": {
+          "items": {
+            "$ref": "#/$defs/Furniture"
+          },
+          "title": "Furniture",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "index",
+        "name",
+        "elevation_mm",
+        "floor_to_floor_height_mm",
+        "slab_thickness_mm",
+        "ceiling_height_mm"
+      ],
+      "title": "Floor",
+      "type": "object"
+    },
+    "Furniture": {
+      "additionalProperties": false,
+      "description": "Furniture piece or fixed fixture placed inside a room (dimensions in mm).",
+      "properties": {
+        "id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "room_id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Room Id",
+          "type": "string"
+        },
+        "category": {
+          "$ref": "#/$defs/FurnitureCategory"
+        },
+        "label": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "position": {
+          "$ref": "#/$defs/Point2D",
+          "description": "Center point of the furniture footprint in mm."
+        },
+        "width_mm": {
+          "description": "Local X extent before rotation in mm.",
+          "exclusiveMinimum": 0,
+          "title": "Width Mm",
+          "type": "integer"
+        },
+        "depth_mm": {
+          "description": "Local Y extent before rotation in mm.",
+          "exclusiveMinimum": 0,
+          "title": "Depth Mm",
+          "type": "integer"
+        },
+        "height_mm": {
+          "description": "Vertical height above floor finish level in mm.",
+          "exclusiveMinimum": 0,
+          "title": "Height Mm",
+          "type": "integer"
+        },
+        "rotation_deg": {
+          "default": 0.0,
+          "description": "Counter-clockwise rotation around position in degrees.",
+          "exclusiveMaximum": 360.0,
+          "minimum": 0.0,
+          "title": "Rotation Deg",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "room_id",
+        "category",
+        "label",
+        "position",
+        "width_mm",
+        "depth_mm",
+        "height_mm"
+      ],
+      "title": "Furniture",
+      "type": "object"
+    },
+    "FurnitureCategory": {
+      "description": "Furniture and fixed fixture classification.",
+      "enum": [
+        "bed",
+        "sofa",
+        "table",
+        "chair",
+        "wardrobe",
+        "desk",
+        "kitchen_counter",
+        "sink",
+        "toilet",
+        "shower",
+        "bathtub",
+        "appliance",
+        "storage",
+        "vehicle",
+        "other"
+      ],
+      "title": "FurnitureCategory",
+      "type": "string"
+    },
+    "ModelVersion": {
+      "additionalProperties": false,
+      "description": "Immutable revision metadata tracking how the building model evolved.",
+      "properties": {
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "parent_version": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Version"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "author": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Author",
+          "type": "string"
+        },
+        "summary": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        },
+        "change_commands": {
+          "description": "Structured edit command summaries or IDs applied to reach this version.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Change Commands",
+          "type": "array"
+        }
+      },
+      "required": [
+        "version",
+        "created_at",
+        "author",
+        "summary"
+      ],
+      "title": "ModelVersion",
+      "type": "object"
+    },
+    "Plot": {
+      "additionalProperties": false,
+      "description": "Rectangular site plot definition with road frontage and true north bearing.",
+      "properties": {
+        "width_mm": {
+          "description": "Plot extent along the +X axis (west to east) in mm.",
+          "exclusiveMinimum": 0,
+          "title": "Width Mm",
+          "type": "integer"
+        },
+        "depth_mm": {
+          "description": "Plot extent along the +Y axis (south to north) in mm.",
+          "exclusiveMinimum": 0,
+          "title": "Depth Mm",
+          "type": "integer"
+        },
+        "road_side": {
+          "$ref": "#/$defs/PlotSide",
+          "description": "Primary road-facing plot edge."
+        },
+        "secondary_road_sides": {
+          "description": "Additional road-facing edges (e.g., corner plots).",
+          "items": {
+            "$ref": "#/$defs/PlotSide"
+          },
+          "title": "Secondary Road Sides",
+          "type": "array"
+        },
+        "road_width_mm": {
+          "anyOf": [
+            {
+              "description": "Strictly positive dimension in integer millimetres (mm).",
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Width of the primary abutting road in mm.",
+          "title": "Road Width Mm"
+        },
+        "north_direction_deg": {
+          "description": "True North bearing in degrees clockwise from plot +Y axis (0 means +Y is North).",
+          "exclusiveMaximum": 360.0,
+          "minimum": 0.0,
+          "title": "North Direction Deg",
+          "type": "number"
+        },
+        "setbacks_mm": {
+          "$ref": "#/$defs/Setbacks"
+        },
+        "buildable_polygon": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Point2D"
+              },
+              "minItems": 3,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional explicit buildable envelope polygon in mm; defaults to plot minus setbacks.",
+          "title": "Buildable Polygon"
+        }
+      },
+      "required": [
+        "width_mm",
+        "depth_mm",
+        "road_side",
+        "north_direction_deg",
+        "setbacks_mm"
+      ],
+      "title": "Plot",
+      "type": "object"
+    },
+    "PlotSide": {
+      "description": "Side of the rectangular plot in the plot-local frame.",
+      "enum": [
+        "north",
+        "south",
+        "east",
+        "west"
+      ],
+      "title": "PlotSide",
+      "type": "string"
+    },
+    "Point2D": {
+      "additionalProperties": false,
+      "description": "2D point in integer millimetres inside the plot-local coordinate system.",
+      "properties": {
+        "x": {
+          "description": "Coordinate in integer millimetres (mm).",
+          "title": "X",
+          "type": "integer"
+        },
+        "y": {
+          "description": "Coordinate in integer millimetres (mm).",
+          "title": "Y",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "Point2D",
+      "type": "object"
+    },
+    "Project": {
+      "additionalProperties": false,
+      "description": "Top-level project metadata and architect review lifecycle state.",
+      "properties": {
+        "id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "jurisdiction": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "City/municipality bylaw jurisdiction; null if not yet selected.",
+          "title": "Jurisdiction"
+        },
+        "client_name": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Name"
+        },
+        "review_status": {
+          "$ref": "#/$defs/ReviewStatus",
+          "default": "draft"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "Project",
+      "type": "object"
+    },
+    "Requirements": {
+      "additionalProperties": false,
+      "description": "Structured family needs (never raw geometry).",
+      "properties": {
+        "family_size": {
+          "minimum": 1,
+          "title": "Family Size",
+          "type": "integer"
+        },
+        "family_profile": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional household composition note (e.g., '2 adults, 2 kids, 1 senior').",
+          "title": "Family Profile"
+        },
+        "max_floors": {
+          "description": "v1 scope supports 1 or 2 floors.",
+          "maximum": 2,
+          "minimum": 1,
+          "title": "Max Floors",
+          "type": "integer"
+        },
+        "bedrooms": {
+          "minimum": 0,
+          "title": "Bedrooms",
+          "type": "integer"
+        },
+        "bathrooms": {
+          "minimum": 1,
+          "title": "Bathrooms",
+          "type": "integer"
+        },
+        "parking_spaces": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Parking Spaces",
+          "type": "integer"
+        },
+        "parking_notes": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parking Notes"
+        },
+        "accessible_ground_floor": {
+          "default": false,
+          "title": "Accessible Ground Floor",
+          "type": "boolean"
+        },
+        "accessibility_notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Accessibility Notes",
+          "type": "array"
+        },
+        "lifestyle_notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Lifestyle Notes",
+          "type": "array"
+        },
+        "architectural_style": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Architectural Style"
+        },
+        "preferred_materials": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Preferred Materials",
+          "type": "array"
+        },
+        "vastu_preference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VastuPreference"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "orientation_notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Orientation Notes",
+          "type": "array"
+        },
+        "room_program": {
+          "items": {
+            "$ref": "#/$defs/RoomRequirement"
+          },
+          "title": "Room Program",
+          "type": "array"
+        },
+        "budget_limit": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional budget ceiling in whole major currency units (e.g., 5000000 for INR 50 lakh).",
+          "title": "Budget Limit"
+        },
+        "budget_currency": {
+          "anyOf": [
+            {
+              "maxLength": 3,
+              "minLength": 3,
+              "pattern": "^[A-Z]{3}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ISO 4217 3-letter currency code (e.g., INR, USD).",
+          "title": "Budget Currency"
+        },
+        "budget_note": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Note"
+        },
+        "budget_source_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes"
+        }
+      },
+      "required": [
+        "family_size",
+        "max_floors",
+        "bedrooms",
+        "bathrooms"
+      ],
+      "title": "Requirements",
+      "type": "object"
+    },
+    "ReviewStatus": {
+      "description": "Lifecycle review state for architect/engineer oversight.",
+      "enum": [
+        "draft",
+        "in_review",
+        "changes_requested",
+        "approved",
+        "superseded"
+      ],
+      "title": "ReviewStatus",
+      "type": "string"
+    },
+    "Room": {
+      "additionalProperties": false,
+      "description": "Single enclosed or semi-open space defined by a simple 2D polygon in mm.",
+      "properties": {
+        "id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "room_type": {
+          "$ref": "#/$defs/RoomType"
+        },
+        "polygon": {
+          "description": "Ordered simple polygon vertices in mm (implicitly closed; do not repeat first point).",
+          "items": {
+            "$ref": "#/$defs/Point2D"
+          },
+          "minItems": 3,
+          "title": "Polygon",
+          "type": "array"
+        },
+        "ceiling_height_mm": {
+          "anyOf": [
+            {
+              "description": "Strictly positive dimension in integer millimetres (mm).",
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional room-specific clear height override; defaults to floor.ceiling_height_mm.",
+          "title": "Ceiling Height Mm"
+        },
+        "is_exterior": {
+          "default": false,
+          "description": "True for open or semi-open spaces such as balconies, courtyards, or open carports.",
+          "title": "Is Exterior",
+          "type": "boolean"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "room_type",
+        "polygon"
+      ],
+      "title": "Room",
+      "type": "object"
+    },
+    "RoomRequirement": {
+      "additionalProperties": false,
+      "description": "Structured per-room requirement extracted from the family's brief.",
+      "properties": {
+        "room_type": {
+          "$ref": "#/$defs/RoomType"
+        },
+        "count": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "preferred_floor": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Preferred Floor"
+        },
+        "min_area_mm2": {
+          "anyOf": [
+            {
+              "description": "Strictly positive area in square millimetres (mm^2).",
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Area Mm2"
+        },
+        "min_width_mm": {
+          "anyOf": [
+            {
+              "description": "Strictly positive dimension in integer millimetres (mm).",
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Width Mm"
+        },
+        "adjacent_to": {
+          "items": {
+            "$ref": "#/$defs/RoomType"
+          },
+          "title": "Adjacent To",
+          "type": "array"
+        },
+        "needs_exterior_wall": {
+          "default": false,
+          "title": "Needs Exterior Wall",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "room_type"
+      ],
+      "title": "RoomRequirement",
+      "type": "object"
+    },
+    "RoomType": {
+      "description": "Standard residential room categories.",
+      "enum": [
+        "living",
+        "dining",
+        "kitchen",
+        "bedroom",
+        "master_bedroom",
+        "bathroom",
+        "toilet",
+        "foyer",
+        "corridor",
+        "hallway",
+        "staircase",
+        "utility",
+        "balcony",
+        "parking",
+        "study",
+        "storage",
+        "puja",
+        "courtyard",
+        "other"
+      ],
+      "title": "RoomType",
+      "type": "string"
+    },
+    "Setbacks": {
+      "additionalProperties": false,
+      "description": "Plot boundary setbacks in mm, tied to an explicit source/verification record.",
+      "properties": {
+        "north_mm": {
+          "description": "Setback inward from the north edge (y = plot.depth_mm).",
+          "minimum": 0,
+          "title": "North Mm",
+          "type": "integer"
+        },
+        "south_mm": {
+          "description": "Setback inward from the south edge (y = 0).",
+          "minimum": 0,
+          "title": "South Mm",
+          "type": "integer"
+        },
+        "east_mm": {
+          "description": "Setback inward from the east edge (x = plot.width_mm).",
+          "minimum": 0,
+          "title": "East Mm",
+          "type": "integer"
+        },
+        "west_mm": {
+          "description": "Setback inward from the west edge (x = 0).",
+          "minimum": 0,
+          "title": "West Mm",
+          "type": "integer"
+        },
+        "source_ref": {
+          "$ref": "#/$defs/SourceRef"
+        }
+      },
+      "required": [
+        "north_mm",
+        "south_mm",
+        "east_mm",
+        "west_mm",
+        "source_ref"
+      ],
+      "title": "Setbacks",
+      "type": "object"
+    },
+    "SourceRef": {
+      "additionalProperties": false,
+      "description": "Source citation and date for any rule, setback, or cost assumption.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/VerificationStatus"
+        },
+        "source": {
+          "description": "Document/file citation, or explicit placeholder description when UNVERIFIED.",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "effective_date": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Effective or retrieval date (ISO YYYY-MM-DD) for the referenced data.",
+          "title": "Effective Date"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes"
+        }
+      },
+      "required": [
+        "status",
+        "source"
+      ],
+      "title": "SourceRef",
+      "type": "object"
+    },
+    "Stair": {
+      "additionalProperties": false,
+      "description": "Vertical circulation element connecting two floors.",
+      "properties": {
+        "id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "stair_type": {
+          "$ref": "#/$defs/StairType"
+        },
+        "footprint": {
+          "description": "2D stair footprint polygon in mm (implicitly closed).",
+          "items": {
+            "$ref": "#/$defs/Point2D"
+          },
+          "minItems": 3,
+          "title": "Footprint",
+          "type": "array"
+        },
+        "from_floor_index": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "From Floor Index",
+          "type": "integer"
+        },
+        "to_floor_index": {
+          "maximum": 1,
+          "minimum": 1,
+          "title": "To Floor Index",
+          "type": "integer"
+        },
+        "from_room_id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "From Room Id",
+          "type": "string"
+        },
+        "to_room_id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "To Room Id",
+          "type": "string"
+        },
+        "width_mm": {
+          "description": "Strictly positive dimension in integer millimetres (mm).",
+          "exclusiveMinimum": 0,
+          "title": "Width Mm",
+          "type": "integer"
+        },
+        "riser_count": {
+          "minimum": 1,
+          "title": "Riser Count",
+          "type": "integer"
+        },
+        "riser_height_mm": {
+          "description": "Strictly positive dimension in integer millimetres (mm).",
+          "exclusiveMinimum": 0,
+          "title": "Riser Height Mm",
+          "type": "integer"
+        },
+        "tread_depth_mm": {
+          "description": "Strictly positive dimension in integer millimetres (mm).",
+          "exclusiveMinimum": 0,
+          "title": "Tread Depth Mm",
+          "type": "integer"
+        },
+        "landing_depth_mm": {
+          "default": 0,
+          "description": "Non-negative dimension in integer millimetres (mm).",
+          "minimum": 0,
+          "title": "Landing Depth Mm",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "stair_type",
+        "footprint",
+        "from_floor_index",
+        "to_floor_index",
+        "from_room_id",
+        "to_room_id",
+        "width_mm",
+        "riser_count",
+        "riser_height_mm",
+        "tread_depth_mm"
+      ],
+      "title": "Stair",
+      "type": "object"
+    },
+    "StairType": {
+      "description": "Staircase geometry classification.",
+      "enum": [
+        "straight",
+        "l_shaped",
+        "u_shaped",
+        "dog_leg",
+        "spiral"
+      ],
+      "title": "StairType",
+      "type": "string"
+    },
+    "SwingDirection": {
+      "description": "Door opening direction.",
+      "enum": [
+        "inward_left",
+        "inward_right",
+        "outward_left",
+        "outward_right",
+        "sliding",
+        "none"
+      ],
+      "title": "SwingDirection",
+      "type": "string"
+    },
+    "VastuPreference": {
+      "description": "Level of Vastu alignment requested by the family.",
+      "enum": [
+        "strict",
+        "moderate",
+        "none",
+        "undecided"
+      ],
+      "title": "VastuPreference",
+      "type": "string"
+    },
+    "VerificationStatus": {
+      "description": "Provenance status required on all bylaw and pricing references.",
+      "enum": [
+        "VERIFIED",
+        "UNVERIFIED"
+      ],
+      "title": "VerificationStatus",
+      "type": "string"
+    },
+    "Wall": {
+      "additionalProperties": false,
+      "description": "Straight wall segment defined by its centerline, thickness, and height in mm.",
+      "properties": {
+        "id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/WallKind"
+        },
+        "start": {
+          "$ref": "#/$defs/Point2D"
+        },
+        "end": {
+          "$ref": "#/$defs/Point2D"
+        },
+        "thickness_mm": {
+          "description": "Strictly positive dimension in integer millimetres (mm).",
+          "exclusiveMinimum": 0,
+          "title": "Thickness Mm",
+          "type": "integer"
+        },
+        "height_mm": {
+          "description": "Strictly positive dimension in integer millimetres (mm).",
+          "exclusiveMinimum": 0,
+          "title": "Height Mm",
+          "type": "integer"
+        },
+        "is_load_bearing": {
+          "default": false,
+          "title": "Is Load Bearing",
+          "type": "boolean"
+        },
+        "room_ids": {
+          "description": "Rooms bounded by this wall (may be empty for standalone parapet/boundary walls).",
+          "items": {
+            "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "title": "Room Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "start",
+        "end",
+        "thickness_mm",
+        "height_mm"
+      ],
+      "title": "Wall",
+      "type": "object"
+    },
+    "WallKind": {
+      "description": "Wall classification.",
+      "enum": [
+        "exterior",
+        "interior",
+        "parapet",
+        "boundary"
+      ],
+      "title": "WallKind",
+      "type": "string"
+    },
+    "Window": {
+      "additionalProperties": false,
+      "description": "Window or ventilator opening hosted on a wall for a given room.",
+      "properties": {
+        "id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "wall_id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Wall Id",
+          "type": "string"
+        },
+        "window_type": {
+          "$ref": "#/$defs/WindowType"
+        },
+        "offset_mm": {
+          "description": "Distance from wall.start along the wall axis to the start of the opening in mm.",
+          "minimum": 0,
+          "title": "Offset Mm",
+          "type": "integer"
+        },
+        "width_mm": {
+          "description": "Strictly positive dimension in integer millimetres (mm).",
+          "exclusiveMinimum": 0,
+          "title": "Width Mm",
+          "type": "integer"
+        },
+        "height_mm": {
+          "description": "Strictly positive dimension in integer millimetres (mm).",
+          "exclusiveMinimum": 0,
+          "title": "Height Mm",
+          "type": "integer"
+        },
+        "sill_height_mm": {
+          "description": "Height from floor finish level to the bottom of the window opening in mm.",
+          "minimum": 0,
+          "title": "Sill Height Mm",
+          "type": "integer"
+        },
+        "room_id": {
+          "description": "Stable alphanumeric identifier (letters, digits, underscore, hyphen).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Room Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "wall_id",
+        "window_type",
+        "offset_mm",
+        "width_mm",
+        "height_mm",
+        "sill_height_mm",
+        "room_id"
+      ],
+      "title": "Window",
+      "type": "object"
+    },
+    "WindowType": {
+      "description": "Window classification.",
+      "enum": [
+        "casement",
+        "sliding",
+        "fixed",
+        "ventilator",
+        "bay"
+      ],
+      "title": "WindowType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Root canonical building model (only source of truth for 2D, 3D, cost, and reports).",
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0",
+      "default": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "unit": {
+      "const": "mm",
+      "default": "mm",
+      "title": "Unit",
+      "type": "string"
+    },
+    "project": {
+      "$ref": "#/$defs/Project"
+    },
+    "plot": {
+      "$ref": "#/$defs/Plot"
+    },
+    "requirements": {
+      "$ref": "#/$defs/Requirements"
+    },
+    "floors": {
+      "items": {
+        "$ref": "#/$defs/Floor"
+      },
+      "maxItems": 2,
+      "minItems": 1,
+      "title": "Floors",
+      "type": "array"
+    },
+    "stairs": {
+      "items": {
+        "$ref": "#/$defs/Stair"
+      },
+      "title": "Stairs",
+      "type": "array"
+    },
+    "versions": {
+      "items": {
+        "$ref": "#/$defs/ModelVersion"
+      },
+      "minItems": 1,
+      "title": "Versions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "project",
+    "plot",
+    "requirements",
+    "floors",
+    "versions"
+  ],
+  "title": "BuildingModel",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://archmind.local/schemas/building_model.schema.json"
+}
