@@ -153,8 +153,17 @@ def test_site_photo_store_validation_and_api_endpoints(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="do not match"):
         store.save_photo("fake.png", "image/png", b"not a real png")
 
-    # FastAPI endpoint integration check
-    client = TestClient(create_app())
+    # FastAPI endpoint integration check (isolated DB + uploads dir so reruns are clean)
+    from fastapi import FastAPI
+    from archmind.api.platform_routes import create_platform_router
+    from archmind.api.site_routes import create_site_router
+    from archmind.platform import PlatformDB
+
+    isolated_app = FastAPI()
+    isolated_db = PlatformDB(tmp_path / "site_test.sqlite3")
+    isolated_app.include_router(create_site_router(upload_dir=tmp_path / "api_site_uploads", db=isolated_db))
+    isolated_app.include_router(create_platform_router(upload_dir=tmp_path / "api_proj_uploads", db=isolated_db))
+    client = TestClient(isolated_app)
     notice = client.get("/api/site/notice").json()
     assert notice["map_is_legal_boundary"] is False
     assert notice["notice"] == LEGAL_BOUNDARY_NOTICE
@@ -176,15 +185,39 @@ def test_site_photo_store_validation_and_api_endpoints(tmp_path: Path) -> None:
     assert sun_resp.json()["map_is_legal_boundary"] is False
     assert len(sun_resp.json()["samples"]) > 20
 
+    # Unauthenticated photo upload must be rejected (401)
+    unauth = client.post(
+        "/api/site/photos",
+        files={"file": ("site.png", TINY_PNG, "image/png")},
+    )
+    assert unauth.status_code == 401
+
+    # Authenticate user A and upload a private site photo
+    signup_a = client.post(
+        "/api/auth/signup",
+        json={"email": "site_a@example.com", "display_name": "User A", "password": "Password123!"},
+    )
+    assert signup_a.status_code == 200
+    tok_a = signup_a.json()["token"]
     up = client.post(
         "/api/site/photos",
+        headers={"Authorization": f"Bearer {tok_a}"},
         files={"file": ("site.png", TINY_PNG, "image/png")},
         data={"caption": "Road view"},
     )
     assert up.status_code == 200
     pid = up.json()["id"]
-    dl = client.get(f"/api/site/photos/{pid}")
+    dl = client.get(f"/api/site/photos/{pid}", headers={"Authorization": f"Bearer {tok_a}"})
     assert dl.status_code == 200 and dl.content == TINY_PNG
+
+    # User B must NOT see or download User A's photo
+    signup_b = client.post(
+        "/api/auth/signup",
+        json={"email": "site_b@example.com", "display_name": "User B", "password": "Password123!"},
+    )
+    tok_b = signup_b.json()["token"]
+    assert client.get(f"/api/site/photos/{pid}", headers={"Authorization": f"Bearer {tok_b}"}).status_code == 404
+    assert client.get("/api/site/photos", headers={"Authorization": f"Bearer {tok_b}"}).json() == []
 
     loc = SiteLocation(latitude_deg=28.6, longitude_deg=77.2)
     assert loc.map_is_legal_boundary is False

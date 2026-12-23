@@ -4,17 +4,39 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { API_BASE, type RenderViewsResponse } from "../lib/studioApi";
 import {
-  pickRoomByKind,
+  API_BASE,
+  isConversationalProposalPrompt,
+  type BalconyRailingDto,
+  type CeilingStyleDto,
+  type ExteriorDesignPlanDto,
+  type ExteriorMaterialKeyDto,
+  type FacadeMaterialPresetDto,
+  type FacadeStyleKeyDto,
+  type FacadeStylePresetDto,
+  type GateTypeDto,
+  type InteriorDesignResponseDto,
+  type KitchenLayoutDto,
+  type LandscapePresetDto,
+  type PalettePresetDto,
+  type ParkingSurfaceDto,
+  type RenderViewsResponse,
+  type RoomInteriorPlanDto,
+  type TerraceFeatureDto,
+  type WallTextureDto,
+} from "../lib/studioApi";
+import {
   polygonBoundsMm,
   polygonCentroidMm,
   STUDIO_OPTIONS,
   type OptionKey,
 } from "../lib/studioModels";
 import { downloadGltf } from "../three/exportGltf";
+import { buildExteriorDecor, type BuiltExteriorDecor } from "../three/exteriorBuilder";
+import { makeExteriorTexture, makeWallTexture } from "../three/proceduralTextures";
 import {
   buildBuildingScene,
+  MM_TO_M,
   modelToThree,
   type BuiltBuildingScene,
   type SceneMetadata,
@@ -39,7 +61,6 @@ import {
 import {
   useStudio,
   type ExteriorMaterialKey,
-  type InteriorFinishKey,
 } from "./StudioProvider";
 import { StudioShell } from "./StudioShell";
 
@@ -47,23 +68,61 @@ type ViewerTab = "exterior" | "interior";
 type SubMode = "3d" | "alt" | "compare";
 type ExteriorPreset = "front" | "garden" | "side" | "aerial" | "dusk";
 
-const EXTERIOR_SWATCHES: Array<{ key: ExteriorMaterialKey; label: string; img: string }> = [
-  { key: "brick", label: "Brick", img: "/images/swatch-brick.jpg" },
-  { key: "limestone", label: "Limestone", img: "/images/swatch-limestone.jpg" },
-  { key: "teak", label: "Teak", img: "/images/swatch-teak.jpg" },
+const EXTERIOR_SWATCHES: Array<{ key: ExteriorMaterialKey; label: string; img?: string; hex: string }> = [
+  { key: "limestone", label: "Limestone", img: "/images/swatch-limestone.jpg", hex: "#e9e1d2" },
+  { key: "brick", label: "Brick", img: "/images/swatch-brick.jpg", hex: "#b96846" },
+  { key: "teak", label: "Teak", img: "/images/swatch-teak.jpg", hex: "#8a5b32" },
+  { key: "basalt", label: "Basalt", hex: "#5a6269" },
+  { key: "sandstone", label: "Sandstone", hex: "#d8b288" },
+  { key: "lime_plaster", label: "Plaster", hex: "#f3f0e8" },
 ];
 
-const INTERIOR_SWATCHES: Array<{ key: InteriorFinishKey; label: string; img: string }> = [
-  { key: "oak", label: "Oak", img: "/images/swatch-teak.jpg" },
-  { key: "linen", label: "Linen", img: "/images/swatch-linen.jpg" },
-  { key: "stone", label: "Stone", img: "/images/swatch-limestone.jpg" },
+const FALLBACK_FACADE_STYLES: FacadeStylePresetDto[] = [
+  {
+    key: "indian_contemporary",
+    name: "Indian Contemporary",
+    region_note: "Climate-responsive Indian residential",
+    description: "Deep chajja sunshades, terracotta jali screens & warm teak louvers.",
+    default_material: "limestone",
+    default_gate: "timber_louvre",
+    default_railing: "terracotta_jali",
+    default_terrace: "pergola_garden",
+    default_landscape: "lush_courtyard",
+    has_jali_screens: true,
+    has_chajja_overhangs: true,
+    has_timber_louvers: true,
+    has_pitched_eaves: false,
+    has_stone_banding: true,
+    recommended_kelvin: 2700,
+  },
+];
+
+function lightingModeOf(v: number): "day" | "golden" | "night" {
+  if (v < 28) return "day";
+  if (v < 72) return "golden";
+  return "night";
+}
+
+const FALLBACK_PALETTES: PalettePresetDto[] = [
+  {
+    key: "warm_minimal",
+    name: "Warm Minimal",
+    description: "Cream lime plaster, honey oak & oatmeal linen.",
+    wall_hex: "#efeae1",
+    floor_hex: "#dac29e",
+    accent_hex: "#b45f2d",
+    wood_hex: "#8d633d",
+    fabric_hex: "#c9bfa9",
+    ceiling_hex: "#f7f4ee",
+    wall_texture: "lime_plaster",
+    recommended_kelvin: 3000,
+  },
 ];
 
 function lightingLabel(v: number): string {
-  if (v < 25) return "Morning";
-  if (v < 52) return "Midday";
-  if (v < 80) return "Golden hour";
-  return "Dusk";
+  if (v < 28) return "Day";
+  if (v < 72) return "Golden hour";
+  return "Night";
 }
 
 function applyLighting(
@@ -72,81 +131,57 @@ function applyLighting(
   hemi: THREE.HemisphereLight,
   renderer: THREE.WebGLRenderer,
   val: number,
+  interiorLightsGroup: THREE.Group | null,
+  exteriorLightsGroup?: THREE.Group | null,
 ) {
   const t = Math.max(0, Math.min(1, val / 100));
+  const isNight = t >= 0.72;
   if (t < 0.5) {
     const k = t * 2;
-    scene.background = new THREE.Color().lerpColors(new THREE.Color(0xeef1ec), new THREE.Color(0xe8f0f4), k);
-    sun.color.lerpColors(new THREE.Color(0xffe7c2), new THREE.Color(0xfffaf0), k);
-    sun.position.set(14 + k * 4, 16 + k * 14, 18 - k * 4);
-    sun.intensity = 1.05 + k * 0.3;
-    hemi.intensity = 0.85 + k * 0.2;
+    scene.background = new THREE.Color().lerpColors(new THREE.Color(0xeef2f4), new THREE.Color(0xf2e8d9), k);
+    sun.color.lerpColors(new THREE.Color(0xfffaf0), new THREE.Color(0xffd29e), k);
+    sun.position.set(16, 28 - k * 10, 14 + k * 4);
+    sun.intensity = 1.32 - k * 0.1;
+    hemi.intensity = 1.0 - k * 0.12;
     renderer.toneMappingExposure = 1.04;
   } else {
     const k = (t - 0.5) * 2;
-    scene.background = new THREE.Color().lerpColors(new THREE.Color(0xf1e5d3), new THREE.Color(0x2d3544), k);
-    sun.color.lerpColors(new THREE.Color(0xffbe7b), new THREE.Color(0x9ab0db), k);
+    scene.background = new THREE.Color().lerpColors(new THREE.Color(0xf1e5d3), new THREE.Color(0x161c26), k);
+    sun.color.lerpColors(new THREE.Color(0xffbe7b), new THREE.Color(0x7c95c2), k);
     sun.position.set(18 - k * 34, 14 - k * 6, 16 + k * 4);
-    sun.intensity = 1.25 - k * 0.65;
-    hemi.intensity = 0.85 - k * 0.4;
-    renderer.toneMappingExposure = 1.06 - k * 0.16;
+    sun.intensity = 1.2 - k * 0.95;
+    hemi.intensity = 0.85 - k * 0.65;
+    renderer.toneMappingExposure = 1.05 - k * 0.15;
   }
   if (scene.fog instanceof THREE.Fog) {
     scene.fog.color.copy(scene.background as THREE.Color);
   }
+  for (const grp of [interiorLightsGroup, exteriorLightsGroup]) {
+    if (!grp) continue;
+    grp.traverse((obj) => {
+      if (obj instanceof THREE.PointLight) {
+        obj.intensity = isNight ? 18.0 : 3.0;
+      } else if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial && obj.material.emissiveIntensity > 0) {
+        obj.material.emissiveIntensity = isNight ? 2.4 : 0.4;
+      }
+    });
+  }
   renderer.shadowMap.needsUpdate = true;
-}
-
-function applyMaterialTheme(
-  built: BuiltBuildingScene,
-  extMat: ExteriorMaterialKey,
-  intFinish: InteriorFinishKey,
-  intStyle: string,
-) {
-  const { materials } = built;
-  if (extMat === "brick") {
-    materials.wallExterior.color.setHex(0xb96846);
-    materials.wallExterior.roughness = 0.9;
-    materials.parapet.color.setHex(0xc88a68);
-  } else if (extMat === "teak") {
-    materials.wallExterior.color.setHex(0xd4b692);
-    materials.wallExterior.roughness = 0.8;
-    materials.parapet.color.setHex(0x8a5b32);
-    materials.doorLeaf.color.setHex(0x6e4321);
-  } else {
-    materials.wallExterior.color.setHex(0xe9e1d2);
-    materials.wallExterior.roughness = 0.86;
-    materials.parapet.color.setHex(0xdcd3c3);
-    materials.doorLeaf.color.setHex(0x85522a);
-  }
-
-  if (intFinish === "linen") {
-    materials.floorLiving.color.setHex(0xece6da);
-    materials.wallInterior.color.setHex(0xf3efe8);
-    materials.furnitureFabric.color.setHex(0xc9bfa9);
-  } else if (intFinish === "stone") {
-    materials.floorLiving.color.setHex(0xd8d2c6);
-    materials.wallInterior.color.setHex(0xe7e2d8);
-    materials.furnitureFabric.color.setHex(0x6b7068);
-  } else {
-    materials.floorLiving.color.setHex(0xdac29e);
-    materials.wallInterior.color.setHex(0xeee8de);
-    materials.furnitureFabric.color.setHex(0xb8ac96);
-  }
-
-  if (intStyle === "Classic timber") {
-    materials.furnitureWood.color.setHex(0x6f4b2c);
-  } else if (intStyle === "Soft contemporary") {
-    materials.furnitureWood.color.setHex(0x9a846b);
-  } else {
-    materials.furnitureWood.color.setHex(0x8d633d);
-  }
 }
 
 export function BuildingViewer3D() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { state, activeModel, selectOption, updateState, applyEditCommand } = useStudio();
+  const {
+    state,
+    activeModel,
+    availableOptions,
+    selectOption,
+    updateState,
+    updateActiveModel,
+    applyEditCommand,
+    proposeConversationalEdit,
+  } = useStudio();
 
   const initialTab: ViewerTab =
     searchParams.get("tab") === "interior" ? "interior" : "exterior";
@@ -155,7 +190,35 @@ export function BuildingViewer3D() {
   const [walkthrough, setWalkthrough] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [extPreset, setExtPreset] = useState<ExteriorPreset>("front");
-  const [roomKind, setRoomKind] = useState<"living" | "kitchen" | "bedroom">("living");
+  const [activeFloorIdx, setActiveFloorIdx] = useState(0);
+  const [selectedRoomId, setSelectedRoomId] = useState<string>("");
+  const [selectedFurnId, setSelectedFurnId] = useState<string | null>(null);
+
+  // Advanced Interior Designer state
+  const [palettes, setPalettes] = useState<PalettePresetDto[]>(FALLBACK_PALETTES);
+  const [paletteKey, setPaletteKey] = useState("warm_minimal");
+  const [wallTexture, setWallTexture] = useState<WallTextureDto>("lime_plaster");
+  const [ceilingStyle, setCeilingStyle] = useState<CeilingStyleDto>("cove_perimeter");
+  const [kitchenLayout, setKitchenLayout] = useState<KitchenLayoutDto>("l_shape");
+  const [roomPlans, setRoomPlans] = useState<Record<string, RoomInteriorPlanDto>>({});
+  const [designBusy, setDesignBusy] = useState(false);
+
+  // Advanced Exterior Designer state
+  const [facadeStyles, setFacadeStyles] = useState<FacadeStylePresetDto[]>(FALLBACK_FACADE_STYLES);
+  const [extMaterials, setExtMaterials] = useState<FacadeMaterialPresetDto[]>([]);
+  const [facadeStyle, setFacadeStyle] = useState<FacadeStyleKeyDto>("indian_contemporary");
+  const [wallHeightMm, setWallHeightMm] = useState(1800);
+  const [gateType, setGateType] = useState<GateTypeDto>("timber_louvre");
+  const [landscapePreset, setLandscapePreset] = useState<LandscapePresetDto>("lush_courtyard");
+  const [balconyRailing, setBalconyRailing] = useState<BalconyRailingDto>("terracotta_jali");
+  const [terraceFeature, setTerraceFeature] = useState<TerraceFeatureDto>("pergola_garden");
+  const [parkingSurface, setParkingSurface] = useState<ParkingSurfaceDto>("cobble_paver");
+  const [carportCanopy, setCarportCanopy] = useState(false);
+  const [exteriorPlan, setExteriorPlan] = useState<ExteriorDesignPlanDto | null>(null);
+  const [extBusy, setExtBusy] = useState(false);
+  const [renderPassTab, setRenderPassTab] = useState<"stylized" | "depth" | "edge">("stylized");
+  const [controlnetReady, setControlnetReady] = useState(false);
+
   const [meta, setMeta] = useState<SceneMetadata | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [askBusy, setAskBusy] = useState(false);
@@ -167,6 +230,10 @@ export function BuildingViewer3D() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const builtRef = useRef<BuiltBuildingScene | null>(null);
+  const interiorDecorRef = useRef<THREE.Group | null>(null);
+  const exteriorDecorRef = useRef<BuiltExteriorDecor | null>(null);
+  const texRef = useRef<THREE.CanvasTexture | null>(null);
+  const extTexRef = useRef<THREE.CanvasTexture | null>(null);
   const orbitRef = useRef<OrbitControls | null>(null);
   const fpRef = useRef<FirstPersonController | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -183,12 +250,39 @@ export function BuildingViewer3D() {
     }
   }, [searchParams]);
 
+  // Fetch curated interior palettes & exterior facade styles from backend once.
+  useEffect(() => {
+    fetch(`${API_BASE}/api/studio/interior/palettes`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d: { palettes?: PalettePresetDto[] } | null) => {
+        if (d?.palettes && d.palettes.length > 0) setPalettes(d.palettes);
+      })
+      .catch(() => {});
+    fetch(`${API_BASE}/api/studio/exterior/styles`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d: { styles?: FacadeStylePresetDto[]; materials?: FacadeMaterialPresetDto[]; controlnet_configured?: boolean } | null) => {
+        if (d?.styles && d.styles.length > 0) setFacadeStyles(d.styles);
+        if (d?.materials && d.materials.length > 0) setExtMaterials(d.materials);
+        if (typeof d?.controlnet_configured === "boolean") setControlnetReady(d.controlnet_configured);
+      })
+      .catch(() => {});
+  }, []);
+
   const model = activeModel;
-  const groundFloor = model.floors[0];
-  const selectedRoom = useMemo(
-    () => pickRoomByKind(groundFloor, roomKind) ?? (groundFloor.rooms ?? [])[0],
-    [groundFloor, roomKind],
+  const activeFloor = useMemo(
+    () => model.floors.find((f) => f.index === activeFloorIdx) ?? model.floors[0],
+    [model, activeFloorIdx],
   );
+  const interiorRooms = useMemo(
+    () => (activeFloor.rooms ?? []).filter((r) => !r.is_exterior),
+    [activeFloor],
+  );
+  const selectedRoom = useMemo(
+    () => interiorRooms.find((r) => r.id === selectedRoomId) ?? interiorRooms[0] ?? (activeFloor.rooms ?? [])[0],
+    [interiorRooms, selectedRoomId, activeFloor],
+  );
+  const activePalette = palettes.find((p) => p.key === paletteKey) ?? palettes[0];
+  const activePlan = selectedRoom ? roomPlans[selectedRoom.id] : undefined;
 
   const moveCameraToPreset = (preset: ExteriorPreset | "elevation") => {
     const camera = cameraRef.current;
@@ -201,17 +295,11 @@ export function BuildingViewer3D() {
     const center = modelToThree(w / 2, d / 2, hMm * 0.42);
     const span = Math.max(w, d) * 0.00145;
 
-    if (preset === "elevation") {
-      camera.position.set(center.x, center.y + 0.5, center.z + span * 1.38);
-    } else if (preset === "garden") {
-      camera.position.set(center.x - span * 0.72, Math.max(6, span * 0.55), center.z - span * 0.92);
-    } else if (preset === "side") {
-      camera.position.set(center.x + span * 1.25, Math.max(5.5, span * 0.48), center.z + span * 0.25);
-    } else if (preset === "aerial") {
-      camera.position.set(center.x + span * 0.55, Math.max(14, span * 1.15), center.z + span * 0.75);
-    } else {
-      camera.position.set(center.x + span * 0.62, Math.max(5.2, span * 0.36), center.z + span * 1.15);
-    }
+    if (preset === "elevation") camera.position.set(center.x, center.y + 0.5, center.z + span * 1.38);
+    else if (preset === "garden") camera.position.set(center.x - span * 0.72, Math.max(6, span * 0.55), center.z - span * 0.92);
+    else if (preset === "side") camera.position.set(center.x + span * 1.25, Math.max(5.5, span * 0.48), center.z + span * 0.25);
+    else if (preset === "aerial") camera.position.set(center.x + span * 0.55, Math.max(14, span * 1.15), center.z + span * 0.75);
+    else camera.position.set(center.x + span * 0.62, Math.max(5.2, span * 0.36), center.z + span * 1.15);
     orbit.target.copy(center);
     orbit.update();
   };
@@ -222,14 +310,179 @@ export function BuildingViewer3D() {
     if (!camera || !orbit || !selectedRoom) return;
     const bounds = polygonBoundsMm(selectedRoom.polygon);
     const c = polygonCentroidMm(selectedRoom.polygon);
-    const zEye = groundFloor.elevation_mm + 1650;
     camera.position.copy(
-      modelToThree(bounds.minX + bounds.width * 0.22, bounds.minY + bounds.height * 0.22, zEye),
+      modelToThree(bounds.minX + bounds.width * 0.2, bounds.minY + bounds.height * 0.2, activeFloor.elevation_mm + 1650),
     );
     orbit.target.copy(
-      modelToThree(c.x + bounds.width * 0.2, c.y + bounds.height * 0.2, groundFloor.elevation_mm + 1150),
+      modelToThree(c.x + bounds.width * 0.18, c.y + bounds.height * 0.18, activeFloor.elevation_mm + 1100),
     );
     orbit.update();
+  };
+
+  const applyExteriorAndInteriorMaterials = (built: BuiltBuildingScene) => {
+    const { materials } = built;
+    const matSpec = extMaterials.find((m) => m.key === state.exteriorMaterial);
+    const swatchHex = matSpec?.wall_hex ?? EXTERIOR_SWATCHES.find((s) => s.key === state.exteriorMaterial)?.hex ?? "#e9e1d2";
+    const parapetHex = matSpec?.parapet_hex ?? (state.exteriorMaterial === "brick" ? "#c88a68" : state.exteriorMaterial === "teak" ? "#8a5b32" : state.exteriorMaterial === "basalt" ? "#4e555d" : "#dcd3c3");
+    const doorHex = matSpec?.wood_hex ?? (state.exteriorMaterial === "teak" ? "#6e4321" : "#85522a");
+
+    if (extTexRef.current) {
+      extTexRef.current.dispose();
+      extTexRef.current = null;
+    }
+    const extTex = makeExteriorTexture(state.exteriorMaterial as ExteriorMaterialKeyDto, swatchHex);
+    if (extTex) {
+      extTexRef.current = extTex;
+      materials.wallExterior.map = extTex;
+      materials.wallExterior.color.setHex(0xffffff);
+    } else {
+      materials.wallExterior.map = null;
+      materials.wallExterior.color.set(swatchHex);
+    }
+    materials.wallExterior.roughness = matSpec?.roughness ?? 0.85;
+    materials.wallExterior.needsUpdate = true;
+    materials.parapet.color.set(parapetHex);
+    materials.doorLeaf.color.set(doorHex);
+    if (matSpec?.roof_hex) materials.roof.color.set(matSpec.roof_hex);
+
+    // Apply palette colors + real procedural CanvasTexture onto interior walls!
+    if (texRef.current) {
+      texRef.current.dispose();
+      texRef.current = null;
+    }
+    const wallTex = makeWallTexture(wallTexture, activePalette.wall_hex);
+    if (wallTex) {
+      texRef.current = wallTex;
+      materials.wallInterior.map = wallTex;
+      materials.wallInterior.color.setHex(0xffffff);
+    } else {
+      materials.wallInterior.map = null;
+      materials.wallInterior.color.set(activePalette.wall_hex);
+    }
+    materials.wallInterior.needsUpdate = true;
+    materials.floorLiving.color.set(activePalette.floor_hex);
+    materials.furnitureWood.color.set(activePalette.wood_hex);
+    materials.furnitureFabric.color.set(activePalette.fabric_hex);
+  };
+
+  // Rebuild false-ceiling & lighting fixture meshes for the active room inside Three.js.
+  const rebuildInteriorDecor = () => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    if (interiorDecorRef.current) {
+      scene.remove(interiorDecorRef.current);
+      interiorDecorRef.current.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (obj.material instanceof THREE.Material) obj.material.dispose();
+        }
+      });
+      interiorDecorRef.current = null;
+    }
+    if (tab !== "interior" || !selectedRoom) return;
+
+    const grp = new THREE.Group();
+    grp.name = "interior_decor";
+    const bounds = polygonBoundsMm(selectedRoom.polygon);
+    const rwM = bounds.width * MM_TO_M;
+    const rdM = bounds.height * MM_TO_M;
+    const c = polygonCentroidMm(selectedRoom.polygon);
+    const ceilDropMm = activePlan?.ceiling.drop_mm ?? (ceilingStyle === "flat" ? 0 : 140);
+    const ceilY = (activeFloor.elevation_mm + (selectedRoom.ceiling_height_mm ?? activeFloor.ceiling_height_mm) - ceilDropMm) * MM_TO_M;
+    const centerPos = modelToThree(c.x, c.y, 0);
+
+    // False ceiling tray / cove / timber baffle slab (semi-transparent from above so orbit still sees in!)
+    if (ceilingStyle !== "flat") {
+      const mat = new THREE.MeshStandardMaterial({
+        color: ceilingStyle === "timber_baffle" ? activePalette.wood_hex : activePalette.ceiling_hex,
+        roughness: 0.85,
+        transparent: true,
+        opacity: 0.25,
+        side: THREE.DoubleSide,
+      });
+      const ceilMesh = new THREE.Mesh(new THREE.PlaneGeometry(rwM * 0.92, rdM * 0.92), mat);
+      ceilMesh.rotation.x = Math.PI / 2;
+      ceilMesh.position.set(centerPos.x, ceilY, centerPos.z);
+      grp.add(ceilMesh);
+
+      if (ceilingStyle === "cove_perimeter" || ceilingStyle === "tray") {
+        const coveMat = new THREE.MeshStandardMaterial({
+          color: 0xffeed0,
+          emissive: 0xffcc80,
+          emissiveIntensity: state.lightingValue >= 72 ? 2.4 : 0.4,
+        });
+        const rim = new THREE.Mesh(new THREE.BoxGeometry(rwM * 0.9, 0.04, 0.06), coveMat);
+        rim.position.set(centerPos.x, ceilY - 0.02, centerPos.z - rdM * 0.44);
+        grp.add(rim);
+      } else if (ceilingStyle === "timber_baffle") {
+        const slatMat = new THREE.MeshStandardMaterial({ color: activePalette.wood_hex, roughness: 0.72 });
+        const count = Math.min(8, Math.max(3, Math.floor(rdM / 0.5)));
+        for (let i = 0; i < count; i++) {
+          const slat = new THREE.Mesh(new THREE.BoxGeometry(rwM * 0.9, 0.09, 0.07), slatMat);
+          slat.position.set(centerPos.x, ceilY - 0.05, centerPos.z - rdM * 0.4 + (i / (count - 1)) * rdM * 0.8);
+          grp.add(slat);
+        }
+      }
+    }
+
+    // Lighting fixtures (from backend plan or center fallback)
+    const fixtures = activePlan?.lights ?? [
+      {
+        id: "default_pend",
+        room_id: selectedRoom.id,
+        kind: "pendant" as const,
+        position: { x: c.x, y: c.y },
+        mount_z_mm: activeFloor.elevation_mm + activeFloor.ceiling_height_mm - 650,
+        kelvin: 2700,
+        lumens: 900,
+      },
+    ];
+    let ptCount = 0;
+    for (const fx of fixtures.slice(0, 6)) {
+      const fp = modelToThree(fx.position.x, fx.position.y, fx.mount_z_mm);
+      const isWarm = fx.kelvin <= 3000;
+      const bulbMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: isWarm ? 0xffcb80 : 0xf4f8ff,
+        emissiveIntensity: state.lightingValue >= 72 ? 2.4 : 0.4,
+      });
+      const geo =
+        fx.kind === "pendant"
+          ? new THREE.SphereGeometry(0.14, 12, 10)
+          : new THREE.CylinderGeometry(0.08, 0.08, 0.04, 10);
+      const mesh = new THREE.Mesh(geo, bulbMat);
+      mesh.position.copy(fp);
+      grp.add(mesh);
+
+      if (ptCount < 2 && (fx.kind === "pendant" || fx.kind === "downlight")) {
+        const pt = new THREE.PointLight(
+          isWarm ? 0xffcf94 : 0xf5f9ff,
+          state.lightingValue >= 72 ? 18.0 : 3.0,
+          Math.max(rwM, rdM) * 2.2,
+          1.4,
+        );
+        pt.position.copy(fp);
+        grp.add(pt);
+        ptCount++;
+      }
+    }
+
+    scene.add(grp);
+    interiorDecorRef.current = grp;
+  };
+
+  const rebuildExteriorDecor = () => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    if (exteriorDecorRef.current) {
+      scene.remove(exteriorDecorRef.current.group);
+      exteriorDecorRef.current.dispose();
+      exteriorDecorRef.current = null;
+    }
+    if (tab !== "exterior" || !exteriorPlan) return;
+    const builtExt = buildExteriorDecor(exteriorPlan, state.lightingValue >= 72);
+    scene.add(builtExt.group);
+    exteriorDecorRef.current = builtExt;
   };
 
   useEffect(() => {
@@ -294,8 +547,10 @@ export function BuildingViewer3D() {
     builtRef.current = built;
     setMeta(built.metadata);
 
-    applyMaterialTheme(built, state.exteriorMaterial, state.interiorFinish, state.interiorStyle);
-    applyLighting(scene, sun, hemi, renderer, state.lightingValue);
+    applyExteriorAndInteriorMaterials(built);
+    rebuildInteriorDecor();
+    rebuildExteriorDecor();
+    applyLighting(scene, sun, hemi, renderer, state.lightingValue, interiorDecorRef.current, exteriorDecorRef.current?.group ?? null);
 
     const onResize = () => {
       const w = container.clientWidth || 800;
@@ -324,8 +579,22 @@ export function BuildingViewer3D() {
       orbit.dispose();
       fp.detach();
       built.dispose();
+      if (exteriorDecorRef.current) {
+        scene.remove(exteriorDecorRef.current.group);
+        exteriorDecorRef.current.dispose();
+        exteriorDecorRef.current = null;
+      }
+      if (texRef.current) {
+        texRef.current.dispose();
+        texRef.current = null;
+      }
+      if (extTexRef.current) {
+        extTexRef.current.dispose();
+        extTexRef.current = null;
+      }
       renderer.dispose();
       builtRef.current = null;
+      interiorDecorRef.current = null;
       orbitRef.current = null;
       fpRef.current = null;
       cameraRef.current = null;
@@ -340,13 +609,57 @@ export function BuildingViewer3D() {
   useEffect(() => {
     const built = builtRef.current;
     if (!built) return;
-    applyMaterialTheme(built, state.exteriorMaterial, state.interiorFinish, state.interiorStyle);
-  }, [state.exteriorMaterial, state.interiorFinish, state.interiorStyle]);
+    applyExteriorAndInteriorMaterials(built);
+    rebuildInteriorDecor();
+    rebuildExteriorDecor();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.exteriorMaterial, extMaterials, paletteKey, wallTexture, ceilingStyle, selectedRoomId, activeFloorIdx, tab, roomPlans, exteriorPlan]);
 
   useEffect(() => {
     if (!sceneRef.current || !sunRef.current || !hemiRef.current || !rendererRef.current) return;
-    applyLighting(sceneRef.current, sunRef.current, hemiRef.current, rendererRef.current, state.lightingValue);
+    applyLighting(
+      sceneRef.current,
+      sunRef.current,
+      hemiRef.current,
+      rendererRef.current,
+      state.lightingValue,
+      interiorDecorRef.current,
+      exteriorDecorRef.current?.group ?? null,
+    );
   }, [state.lightingValue]);
+
+  // Keep exterior architectural package synchronized with canonical BuildingModel & controls.
+  useEffect(() => {
+    if (tab !== "exterior") return;
+    const ctrl = new AbortController();
+    setExtBusy(true);
+    fetch(`${API_BASE}/api/studio/exterior/design`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        model,
+        facade_style: facadeStyle,
+        material_key: state.exteriorMaterial,
+        boundary_wall_height_mm: wallHeightMm,
+        gate_type: gateType,
+        landscape_preset: landscapePreset,
+        balcony_railing: balconyRailing,
+        terrace_feature: terraceFeature,
+        parking_surface: parkingSurface,
+        carport_canopy: carportCanopy,
+        lighting_mode: lightingModeOf(state.lightingValue),
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((plan: ExteriorDesignPlanDto | null) => {
+        if (plan) setExteriorPlan(plan);
+      })
+      .catch(() => {})
+      .finally(() => setExtBusy(false));
+    return () => ctrl.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, model, facadeStyle, state.exteriorMaterial, wallHeightMm, gateType, landscapePreset, balconyRailing, terraceFeature, parkingSurface, carportCanopy]);
 
   useEffect(() => {
     const built = builtRef.current;
@@ -360,13 +673,13 @@ export function BuildingViewer3D() {
     } else {
       built.roofGroup.visible = false;
       built.floorGroups.forEach((grp, idx) => {
-        grp.visible = idx === 0;
+        grp.visible = idx <= activeFloorIdx;
       });
       focusCameraOnRoom();
     }
     if (rendererRef.current) rendererRef.current.shadowMap.needsUpdate = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, subMode, extPreset, roomKind, model, walkthrough]);
+  }, [tab, subMode, extPreset, selectedRoomId, activeFloorIdx, model, walkthrough]);
 
   useEffect(() => {
     const orbit = orbitRef.current;
@@ -385,15 +698,77 @@ export function BuildingViewer3D() {
     built.floorGroups.forEach((grp) => {
       grp.visible = true;
     });
-    const r = selectedRoom ?? (groundFloor.rooms ?? [])[0];
+    const r = selectedRoom ?? (activeFloor.rooms ?? [])[0];
     if (!r) return;
     const c = polygonCentroidMm(r.polygon);
     fp.enter(
-      modelToThree(c.x, c.y, groundFloor.elevation_mm + 1650),
-      modelToThree(model.plot.width_mm / 2, model.plot.depth_mm / 2, groundFloor.elevation_mm + 1600),
+      modelToThree(c.x, c.y, activeFloor.elevation_mm + 1650),
+      modelToThree(model.plot.width_mm / 2, model.plot.depth_mm / 2, activeFloor.elevation_mm + 1600),
     );
     fp.attach(renderer.domElement);
-  }, [walkthrough, selectedRoom, groundFloor, model]);
+  }, [walkthrough, selectedRoom, activeFloor, model]);
+
+  const runInteriorDesigner = async (singleRoom: boolean) => {
+    setDesignBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/studio/interior/design`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          palette_key: paletteKey,
+          wall_texture: wallTexture,
+          ceiling_style: ceilingStyle,
+          kitchen_layout: kitchenLayout,
+          target_room_id: singleRoom && selectedRoom ? selectedRoom.id : null,
+          auto_furnish: true,
+        }),
+      });
+      if (!res.ok) throw new Error(`Interior API failed (${res.status})`);
+      const data = (await res.json()) as InteriorDesignResponseDto;
+      setRoomPlans((prev) => {
+        const next = { ...prev };
+        for (const rp of data.room_plans) next[rp.room_id] = rp;
+        return next;
+      });
+      updateActiveModel(data.model, singleRoom ? "Room redesigned" : "Home furnished");
+      setStatusMsg(
+        `${singleRoom ? selectedRoom?.name : "All rooms"} redesigned (${data.room_plans.length} plan(s), valid: ${data.validation_valid ? "YES" : "NO"}).`,
+      );
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Could not run interior designer.");
+    } finally {
+      setDesignBusy(false);
+    }
+  };
+
+  // Interactive canonical furniture movement (dx/dy mm, rotate, delete)
+  const mutateFurniture = (furnId: string, action: { dx?: number; dy?: number; rotate?: number; remove?: boolean }) => {
+    const nextFloors = model.floors.map((f) => {
+      if (f.index !== activeFloor.index) return f;
+      const items = f.furniture ?? [];
+      if (action.remove) {
+        return { ...f, furniture: items.filter((it) => it.id !== furnId) };
+      }
+      return {
+        ...f,
+        furniture: items.map((it) =>
+          it.id !== furnId
+            ? it
+            : {
+                ...it,
+                position: {
+                  x: it.position.x + (action.dx ?? 0),
+                  y: it.position.y + (action.dy ?? 0),
+                },
+                rotation_deg: (((it.rotation_deg ?? 0) + (action.rotate ?? 0)) % 360 + 360) % 360,
+              },
+        ),
+      };
+    });
+    updateActiveModel({ ...model, floors: nextFloors }, "Moved furniture");
+  };
 
   const handleExportGltf = async (binary: boolean) => {
     const built = builtRef.current;
@@ -418,24 +793,30 @@ export function BuildingViewer3D() {
     setStatusMsg("Snapshot downloaded.");
   };
 
-  const generateFiveViews = async () => {
+  const generateFiveViews = async (overrideStyle?: string, overrideLighting?: "day" | "golden" | "night") => {
     setRenderModalOpen(true);
     setRenderBusy(true);
-    setStatusMsg(null);
+    const chosenStyle = overrideStyle ?? facadeStyle.replace("_", " ");
+    const chosenLight = overrideLighting ?? lightingModeOf(state.lightingValue);
     try {
       const res = await fetch(`${API_BASE}/api/studio/render-views`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           model,
-          style: state.styleKey.replace("-", " "),
+          style: chosenStyle,
+          material_key: state.exteriorMaterial,
+          lighting_mode: chosenLight,
+          custom_prompt: exteriorPlan?.render_prompt ?? null,
           width_px: 480,
           height_px: 300,
           include_roof: true,
         }),
       });
       if (!res.ok) throw new Error(`Render API failed (${res.status})`);
-      setRenderBatch((await res.json()) as RenderViewsResponse);
+      const data = (await res.json()) as RenderViewsResponse;
+      setRenderBatch(data);
+      if (typeof data.controlnet_configured === "boolean") setControlnetReady(data.controlnet_configured);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Could not render 5 views.");
     } finally {
@@ -444,51 +825,37 @@ export function BuildingViewer3D() {
   };
 
   const roomFurniture = useMemo(() => {
-    const all = groundFloor.furniture ?? [];
-    if (!selectedRoom) return all.slice(0, 4);
-    const byId = all.filter((f) => f.room_id === selectedRoom.id);
-    if (byId.length > 0) return byId;
-    const b = polygonBoundsMm(selectedRoom.polygon);
-    const inside = all.filter(
-      (f) => f.position.x >= b.minX && f.position.x <= b.maxX && f.position.y >= b.minY && f.position.y <= b.maxY,
-    );
-    return inside.length > 0 ? inside : all.slice(0, 3);
-  }, [groundFloor, selectedRoom]);
+    const all = activeFloor.furniture ?? [];
+    if (!selectedRoom) return all;
+    return all.filter((f) => f.room_id === selectedRoom.id);
+  }, [activeFloor, selectedRoom]);
 
   const handleAsk = async (prompt: string) => {
     const low = prompt.toLowerCase();
-    // Instant local swatch/lighting commands
-    if (low === "brick" || (low.includes("brick") && !low.includes("wall") && !low.includes("wider"))) {
+    if (low === "brick") {
       updateState({ exteriorMaterial: "brick" });
-      setAskReply("Switched exterior material swatch to Brick.");
+      setAskReply("Switched exterior material to Brick.");
       return;
     }
-    if (low.includes("warmer") || low.includes("teak")) {
-      updateState(tab === "exterior" ? { exteriorMaterial: "teak", lightingValue: 70 } : { interiorFinish: "oak", lightingValue: 70 });
-      setAskReply("Applied warmer timber palette and golden-hour sun.");
-      return;
-    }
-    if (low.includes("linen") && !low.includes("wider")) {
-      updateState({ interiorFinish: "linen", lightingValue: 38 });
-      setAskReply("Applied Linen interior finish with brighter daylight.");
-      return;
-    }
-    if (low.includes("stone") && !low.includes("wider")) {
-      updateState(tab === "exterior" ? { exteriorMaterial: "limestone" } : { interiorFinish: "stone" });
-      setAskReply("Applied honed Limestone/Stone finish.");
-      return;
-    }
-    if (low.includes("dusk") || low.includes("sunset") || low.includes("night")) {
+    if (low.includes("night") || low.includes("dusk")) {
       updateState({ lightingValue: 92 });
-      setAskReply("Adjusted Three.js sun light to Dusk.");
+      setAskReply("Switched to Night visualization — interior lights active.");
       return;
     }
-
-    // Geometry/opening edits go directly through live backend EditSession!
+    if (low.includes("day")) {
+      updateState({ lightingValue: 18 });
+      setAskReply("Switched to Day visualization.");
+      return;
+    }
     setAskBusy(true);
     try {
-      const outcome = await applyEditCommand(prompt);
-      setAskReply(`[${outcome.status}] ${outcome.message}`);
+      if (isConversationalProposalPrompt(prompt)) {
+        const prop = await proposeConversationalEdit(prompt);
+        setAskReply(`[preview · ${prop.status}] ${prop.summary}`);
+      } else {
+        const outcome = await applyEditCommand(prompt);
+        setAskReply(`[${outcome.status}] ${outcome.message}`);
+      }
     } catch (err) {
       setAskReply(err instanceof Error ? err.message : "Could not reach /api/studio/edit.");
     } finally {
@@ -503,159 +870,293 @@ export function BuildingViewer3D() {
     }
   };
 
+  const isKitchen = selectedRoom?.room_type === "kitchen";
+
   const inspector =
     tab === "exterior" ? (
       <>
         <div className="inspector-top">
-          <span className="eyebrow">Exterior</span>
+          <span className="eyebrow">Exterior Designer</span>
           <h2 className="serif-title">{state.projectName}</h2>
           <span className="inspector-subtitle">
-            <SiteIcon size={15} />
-            <span>{state.locationLabel}</span>
+            <SiteIcon size={15} /><span>{state.locationLabel}</span>
           </span>
         </div>
 
-        <div className="inspector-section">
+        <div className="inspector-section" style={{ gap: 6 }}>
           <h3 className="inspector-section-title">Design options</h3>
           <div className="segmented-abc" role="group" aria-label="Design options">
             {(["A", "B", "C"] as OptionKey[]).map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                className={state.optionKey === opt ? "active" : ""}
-                onClick={() => selectOption(opt)}
-              >
+              <button key={opt} type="button" disabled={!availableOptions.includes(opt)} className={state.optionKey === opt ? "active" : ""} onClick={() => selectOption(opt)}>
                 {opt}
               </button>
             ))}
           </div>
-          {meta && (
-            <span className="helper">
-              Live 3D · {meta.doors.length} doors · {meta.windows.length} windows · {meta.triangle_count.toLocaleString()} tris
-            </span>
-          )}
+          {meta && <span className="helper">{meta.doors.length} doors · {meta.windows.length} windows · {meta.triangle_count.toLocaleString()} tris</span>}
         </div>
 
-        <div className="inspector-section">
-          <h3 className="inspector-section-title">Materials</h3>
-          <div className="swatch-grid">
-            {EXTERIOR_SWATCHES.map((sw) => (
+        {/* Facade architectural style */}
+        <div className="inspector-section" style={{ gap: 6 }}>
+          <div className="card-head">
+            <h3 className="inspector-section-title">Facade style</h3>
+            {extBusy && <span className="helper">Updating…</span>}
+          </div>
+          <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+            {facadeStyles.map((s) => (
               <button
-                key={sw.key}
+                key={s.key}
                 type="button"
-                className={`swatch-btn ${state.exteriorMaterial === sw.key ? "active" : ""}`}
-                onClick={() => updateState({ exteriorMaterial: sw.key })}
+                title={s.description}
+                className={`toggle-chip ${facadeStyle === s.key ? "active" : ""}`}
+                style={{ padding: "4px 8px", fontSize: "0.72rem" }}
+                onClick={() => {
+                  setFacadeStyle(s.key);
+                  setGateType(s.default_gate);
+                  setLandscapePreset(s.default_landscape);
+                  setBalconyRailing(s.default_railing);
+                  setTerraceFeature(s.default_terrace);
+                  updateState({ exteriorMaterial: s.default_material });
+                }}
               >
-                <img src={sw.img} alt={sw.label} className="swatch-square" style={{ objectFit: "cover" }} />
-                <span>{sw.label}</span>
+                {s.name}
               </button>
             ))}
           </div>
         </div>
 
-        <div className="inspector-section">
-          <h3 className="inspector-section-title">Lighting</h3>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: "0.9rem", color: "var(--ink-secondary)" }}>
-            <SunIcon size={17} style={{ color: "var(--terracotta)" }} />
-            <span>{lightingLabel(state.lightingValue)}</span>
+        {/* Material alternatives (6 textured finishes) */}
+        <div className="inspector-section" style={{ gap: 6 }}>
+          <h3 className="inspector-section-title">Material alternatives</h3>
+          <div className="swatch-grid" style={{ gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
+            {EXTERIOR_SWATCHES.map((sw) => (
+              <button key={sw.key} type="button" className={`swatch-btn ${state.exteriorMaterial === sw.key ? "active" : ""}`} style={{ padding: 4 }} onClick={() => updateState({ exteriorMaterial: sw.key })}>
+                {sw.img ? (
+                  <img src={sw.img} alt={sw.label} className="swatch-square" style={{ objectFit: "cover", height: 34 }} />
+                ) : (
+                  <div className="swatch-square" style={{ background: sw.hex, height: 34 }} />
+                )}
+                <span style={{ fontSize: "0.71rem" }}>{sw.label}</span>
+              </button>
+            ))}
           </div>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            className="studio-slider"
-            aria-label="Sun lighting time of day"
-            value={state.lightingValue}
-            onChange={(e) => updateState({ lightingValue: Number(e.target.value) })}
-          />
         </div>
 
-        <button type="button" className="btn btn-sm" onClick={() => void generateFiveViews()}>
-          <SparkleIcon size={15} />
-          <span>5-view concept renders</span>
+        {/* Boundary wall, Gate, Landscaping, Balcony, Terrace & Parking */}
+        <div className="field-grid" style={{ gap: 7 }}>
+          <label className="field-label">
+            Gate type
+            <select value={gateType} onChange={(e) => setGateType(e.target.value as GateTypeDto)}>
+              <option value="timber_louvre">Timber louvre</option>
+              <option value="sliding_slat">Sliding slat</option>
+              <option value="double_swing">Double swing</option>
+              <option value="ornate_iron">Ornate iron</option>
+            </select>
+          </label>
+          <label className="field-label">
+            Wall height
+            <select value={wallHeightMm} onChange={(e) => setWallHeightMm(Number(e.target.value))}>
+              <option value={1500}>1500 mm (5 ft)</option>
+              <option value={1800}>1800 mm (6 ft)</option>
+              <option value={2100}>2100 mm (7 ft)</option>
+            </select>
+          </label>
+          <label className="field-label">
+            Landscape
+            <select value={landscapePreset} onChange={(e) => setLandscapePreset(e.target.value as LandscapePresetDto)}>
+              <option value="lush_courtyard">Lush courtyard</option>
+              <option value="tropical_minimal">Tropical minimal</option>
+              <option value="zen_gravel">Zen gravel</option>
+              <option value="lawn_hedge">Lawn &amp; hedge</option>
+            </select>
+          </label>
+          <label className="field-label">
+            Driveway
+            <select value={parkingSurface} onChange={(e) => setParkingSurface(e.target.value as ParkingSurfaceDto)}>
+              <option value="cobble_paver">Cobble paver</option>
+              <option value="concrete_grid">Concrete grid</option>
+              <option value="permeable_grass">Permeable grass</option>
+              <option value="granite_strip">Granite strip</option>
+            </select>
+          </label>
+          <label className="field-label">
+            Balcony railing
+            <select value={balconyRailing} onChange={(e) => setBalconyRailing(e.target.value as BalconyRailingDto)}>
+              <option value="terracotta_jali">Terracotta jali</option>
+              <option value="glass">Frameless glass</option>
+              <option value="metal_picket">Metal picket</option>
+              <option value="masonry_parapet">Masonry parapet</option>
+            </select>
+          </label>
+          <label className="field-label">
+            Terrace design
+            <select value={terraceFeature} onChange={(e) => setTerraceFeature(e.target.value as TerraceFeatureDto)}>
+              <option value="pergola_garden">Pergola garden</option>
+              <option value="lounge_deck">Lounge deck</option>
+              <option value="solar_minimal">Solar minimal</option>
+              <option value="planter_parapet">Planter parapet</option>
+            </select>
+          </label>
+        </div>
+
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.76rem", cursor: "pointer" }}>
+          <input type="checkbox" checked={carportCanopy} onChange={(e) => setCarportCanopy(e.target.checked)} />
+          <span>Add carport canopy over driveway</span>
+        </label>
+
+        {exteriorPlan && (
+          <div className="helper" style={{ fontSize: "0.71rem", lineHeight: 1.35 }}>
+            {exteriorPlan.landscaping.open_area_sqm} m² garden · {exteriorPlan.landscaping.trees.length} tree(s) · {exteriorPlan.parking_and_driveway.bays.length} bay(s) · {exteriorPlan.exterior_lights.length} exterior light(s).
+            <span style={{ display: "block", opacity: 0.8 }}>Wall height &amp; curb cut: UNVERIFIED bylaws.</span>
+          </div>
+        )}
+
+        <div className="inspector-section" style={{ gap: 5 }}>
+          <div className="card-head">
+            <h3 className="inspector-section-title">Exterior lighting</h3>
+            <span className="helper">{lightingLabel(state.lightingValue)}</span>
+          </div>
+          <div className="segmented-abc">
+            <button type="button" className={state.lightingValue < 28 ? "active" : ""} onClick={() => updateState({ lightingValue: 18 })}>Day</button>
+            <button type="button" className={state.lightingValue >= 28 && state.lightingValue < 72 ? "active" : ""} onClick={() => updateState({ lightingValue: 56 })}>Golden</button>
+            <button type="button" className={state.lightingValue >= 72 ? "active" : ""} onClick={() => updateState({ lightingValue: 92 })}>Night</button>
+          </div>
+          <input type="range" min={0} max={100} className="studio-slider" aria-label="Sun lighting time of day" value={state.lightingValue} onChange={(e) => updateState({ lightingValue: Number(e.target.value) })} />
+        </div>
+
+        <button type="button" className="btn btn-primary btn-sm" onClick={() => void generateFiveViews()}>
+          <SparkleIcon size={15} /><span>Photorealistic renders (5 views)</span>
         </button>
 
-        <div className="inspector-spacer" />
-
-        <AskArchMindCard
-          placeholder='Describe a change (e.g. "brick" or "widen kitchen 2 ft")'
-          busy={askBusy}
-          reply={askReply}
-          onSubmit={handleAsk}
-        />
+        <AskArchMindCard placeholder='e.g. "brick", "night", or edit request' busy={askBusy} reply={askReply} onSubmit={handleAsk} />
       </>
     ) : (
       <>
         <div className="inspector-top">
-          <span className="eyebrow">Interior</span>
-          <h2 className="serif-title">{selectedRoom?.name ?? "Living room"}</h2>
+          <span className="eyebrow">Interior Designer</span>
+          <h2 className="serif-title">{selectedRoom?.name ?? "Room"}</h2>
           <span className="inspector-subtitle">
-            <LayersIcon size={15} />
-            <span>{groundFloor.name}</span>
+            <LayersIcon size={15} /><span>{activeFloor.name}</span>
           </span>
         </div>
 
-        <div className="inspector-section">
-          <h3 className="inspector-section-title">Style</h3>
-          <select
-            className="studio-select"
-            aria-label="Interior style"
-            value={state.interiorStyle}
-            onChange={(e) => updateState({ interiorStyle: e.target.value })}
-          >
-            <option value="Warm minimal">Warm minimal</option>
-            <option value="Soft contemporary">Soft contemporary</option>
-            <option value="Classic timber">Classic timber</option>
-          </select>
+        {/* Auto-furnish / Room-specific redesign */}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+          <button type="button" className="btn btn-primary btn-sm" disabled={designBusy} onClick={() => void runInteriorDesigner(true)}>
+            <SparkleIcon size={13} /><span>{designBusy ? "Designing…" : "Redesign room"}</span>
+          </button>
+          <button type="button" className="btn btn-sm" disabled={designBusy} onClick={() => void runInteriorDesigner(false)}>
+            Furnish home
+          </button>
         </div>
 
-        <div className="inspector-section">
-          <h3 className="inspector-section-title">Finishes</h3>
-          <div className="swatch-grid">
-            {INTERIOR_SWATCHES.map((sw) => (
+        {/* Colour palette recommendations */}
+        <div className="inspector-section" style={{ gap: 6 }}>
+          <h3 className="inspector-section-title">Colour palette</h3>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {palettes.map((p) => (
               <button
-                key={sw.key}
+                key={p.key}
                 type="button"
-                className={`swatch-btn ${state.interiorFinish === sw.key ? "active" : ""}`}
-                onClick={() => updateState({ interiorFinish: sw.key })}
+                title={p.description}
+                className={`toggle-chip ${paletteKey === p.key ? "active" : ""}`}
+                style={{ padding: "4px 9px", fontSize: "0.73rem" }}
+                onClick={() => {
+                  setPaletteKey(p.key);
+                  setWallTexture(p.wall_texture);
+                }}
               >
-                <img src={sw.img} alt={sw.label} className="swatch-square" style={{ objectFit: "cover" }} />
-                <span>{sw.label}</span>
+                <span style={{ width: 10, height: 10, borderRadius: 999, background: p.accent_hex, display: "inline-block" }} />
+                <span>{p.name}</span>
               </button>
             ))}
           </div>
         </div>
 
-        <div className="inspector-section">
-          <h3 className="inspector-section-title">Furniture</h3>
-          <div className="space-list" style={{ maxHeight: 160 }}>
+        {/* Wall texture & false ceiling & modular kitchen */}
+        <div className="field-grid">
+          <label className="field-label">
+            Wall texture
+            <select value={wallTexture} onChange={(e) => setWallTexture(e.target.value as WallTextureDto)}>
+              <option value="lime_plaster">Lime plaster</option>
+              <option value="fluted_wood">Fluted wood</option>
+              <option value="travertine">Travertine</option>
+              <option value="linen">Woven linen</option>
+              <option value="terracotta">Terracotta brick</option>
+              <option value="oak">Oak panel</option>
+            </select>
+          </label>
+          <label className="field-label">
+            False ceiling
+            <select value={ceilingStyle} onChange={(e) => setCeilingStyle(e.target.value as CeilingStyleDto)}>
+              <option value="cove_perimeter">Cove perimeter</option>
+              <option value="tray">Tray ceiling</option>
+              <option value="timber_baffle">Timber baffle</option>
+              <option value="flat">Flat painted</option>
+            </select>
+          </label>
+        </div>
+
+        {isKitchen && (
+          <label className="field-label">
+            Modular kitchen layout
+            <select value={kitchenLayout} onChange={(e) => setKitchenLayout(e.target.value as KitchenLayoutDto)}>
+              <option value="l_shape">L-Shape</option>
+              <option value="u_shape">U-Shape</option>
+              <option value="parallel">Parallel / Galley</option>
+            </select>
+          </label>
+        )}
+
+        {/* Day / Golden / Night visualization */}
+        <div className="segmented-abc" role="group" aria-label="Day and night visualization">
+          <button type="button" className={state.lightingValue < 28 ? "active" : ""} onClick={() => updateState({ lightingValue: 18 })}>Day</button>
+          <button type="button" className={state.lightingValue >= 28 && state.lightingValue < 72 ? "active" : ""} onClick={() => updateState({ lightingValue: 56 })}>Golden</button>
+          <button type="button" className={state.lightingValue >= 72 ? "active" : ""} onClick={() => updateState({ lightingValue: 92 })}>Night</button>
+        </div>
+
+        {/* Ceiling / Lighting summary */}
+        {activePlan && (
+          <span className="helper" style={{ fontSize: "0.72rem" }}>
+            Ceiling: {activePlan.ceiling.material} (drop {activePlan.ceiling.drop_mm} mm) · {activePlan.lights.length} light fixture(s) ({activePalette.recommended_kelvin}K).
+          </span>
+        )}
+
+        {/* Interactive Furniture list + move/rotate controls */}
+        <div className="inspector-section" style={{ gap: 6 }}>
+          <h3 className="inspector-section-title">Furniture ({roomFurniture.length})</h3>
+          <div className="space-list" style={{ maxHeight: 118 }}>
             {roomFurniture.map((f, i) => (
               <button
                 key={f.id}
                 type="button"
-                className="space-row"
-                onClick={() => setAskReply(`${f.label}: ${f.width_mm} × ${f.depth_mm} × ${f.height_mm} mm`)}
+                className={`space-row ${selectedFurnId === f.id ? "active" : ""}`}
+                style={{ padding: "7px 10px" }}
+                onClick={() => setSelectedFurnId(f.id)}
               >
-                <span className="space-row-left">
-                  {i % 2 === 0 ? <SofaIcon size={16} /> : <CoffeeTableIcon size={16} />}
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {f.label}
-                  </span>
+                <span className="space-row-left" style={{ fontSize: "0.82rem" }}>
+                  {i % 2 === 0 ? <SofaIcon size={14} /> : <CoffeeTableIcon size={14} />}
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.label}</span>
                 </span>
-                <ChevronRightIcon size={15} />
+                <ChevronRightIcon size={13} />
               </button>
             ))}
           </div>
+
+          {selectedFurnId && roomFurniture.some((f) => f.id === selectedFurnId) && (
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+              <button type="button" className="btn btn-sm" title="Move West 150 mm" onClick={() => mutateFurniture(selectedFurnId, { dx: -150 })}>←</button>
+              <button type="button" className="btn btn-sm" title="Move North 150 mm" onClick={() => mutateFurniture(selectedFurnId, { dy: 150 })}>↑</button>
+              <button type="button" className="btn btn-sm" title="Move South 150 mm" onClick={() => mutateFurniture(selectedFurnId, { dy: -150 })}>↓</button>
+              <button type="button" className="btn btn-sm" title="Move East 150 mm" onClick={() => mutateFurniture(selectedFurnId, { dx: 150 })}>→</button>
+              <button type="button" className="btn btn-sm" title="Rotate 90°" onClick={() => mutateFurniture(selectedFurnId, { rotate: 90 })}>↻</button>
+              <button type="button" className="btn btn-sm" style={{ color: "var(--err)" }} onClick={() => { mutateFurniture(selectedFurnId, { remove: true }); setSelectedFurnId(null); }}>✕</button>
+            </div>
+          )}
         </div>
 
         <div className="inspector-spacer" />
 
-        <AskArchMindCard
-          placeholder="Try a warmer palette or room edit..."
-          busy={askBusy}
-          reply={askReply}
-          onSubmit={handleAsk}
-        />
+        <AskArchMindCard placeholder='e.g. "night mode" or room edit' busy={askBusy} reply={askReply} onSubmit={handleAsk} />
       </>
     );
 
@@ -663,16 +1164,15 @@ export function BuildingViewer3D() {
     <StudioShell
       activeTab={tab}
       stageMode="bleed"
+      activeFloorIndex={activeFloor.index}
       inspector={expanded ? undefined : inspector}
       extraExportItems={
         <>
           <button type="button" className="popover-item" onClick={() => void handleExportGltf(true)}>
-            <span>3D Binary (.glb)</span>
-            <span className="helper">Three.js</span>
+            <span>3D Binary (.glb)</span><span className="helper">Three.js</span>
           </button>
           <button type="button" className="popover-item" onClick={() => void handleExportGltf(false)}>
-            <span>3D JSON (.gltf)</span>
-            <span className="helper">glTF 2.0</span>
+            <span>3D JSON (.gltf)</span><span className="helper">glTF 2.0</span>
           </button>
         </>
       }
@@ -682,24 +1182,15 @@ export function BuildingViewer3D() {
           <div ref={containerRef} className="viewer-canvas" />
 
           {tab === "interior" && subMode === "alt" && (
-            <div
-              style={{
-                position: "absolute",
-                inset: 0,
-                background: "rgba(250, 248, 244, 0.94)",
-                padding: "76px 24px 80px",
-                overflowY: "auto",
-                zIndex: 8,
-              }}
-            >
+            <div style={{ position: "absolute", inset: 0, background: "rgba(250, 248, 244, 0.94)", padding: "76px 24px 80px", overflowY: "auto", zIndex: 8 }}>
               <h3 className="serif-title" style={{ fontSize: "1.5rem", marginBottom: 12 }}>
-                Furniture Schedule — {selectedRoom?.name ?? groundFloor.name}
+                Interior Schedule — {selectedRoom?.name ?? activeFloor.name}
               </h3>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
                 {roomFurniture.map((item) => (
                   <div key={item.id} className="panel" style={{ padding: 14 }}>
                     <strong>{item.label}</strong>
-                    <span className="helper">{item.category}</span>
+                    <span className="helper">{item.category} · rot {item.rotation_deg ?? 0}°</span>
                     <div className="kv-row" style={{ marginTop: 8 }}>
                       <span className="kv-key">W × D × H</span>
                       <span className="kv-val">{item.width_mm} × {item.depth_mm} × {item.height_mm} mm</span>
@@ -707,48 +1198,24 @@ export function BuildingViewer3D() {
                   </div>
                 ))}
               </div>
+              {activePlan && (
+                <div className="summary-card" style={{ marginTop: 14 }}>
+                  <strong>Lighting &amp; False Ceiling</strong>
+                  <span className="helper">{activePlan.ceiling.material} · Drop {activePlan.ceiling.drop_mm} mm · {activePlan.lights.length} fixture(s)</span>
+                </div>
+              )}
             </div>
           )}
 
           {subMode === "compare" && (
-            <div
-              style={{
-                position: "absolute",
-                inset: 0,
-                background: "rgba(250, 248, 244, 0.94)",
-                padding: "76px 24px 24px",
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-                gap: 14,
-                alignContent: "start",
-                zIndex: 8,
-              }}
-            >
-              {STUDIO_OPTIONS.map((opt) => {
+            <div style={{ position: "absolute", inset: 0, background: "rgba(250, 248, 244, 0.94)", padding: "76px 24px 24px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 14, alignContent: "start", zIndex: 8 }}>
+              {STUDIO_OPTIONS.filter((opt) => availableOptions.includes(opt.option)).map((opt) => {
                 const target = state.modelsByOption?.[opt.option] ?? opt.model;
                 return (
-                  <button
-                    key={opt.option}
-                    type="button"
-                    className="panel"
-                    style={{
-                      padding: 16,
-                      textAlign: "left",
-                      cursor: "pointer",
-                      borderColor: state.optionKey === opt.option ? "var(--accent)" : "var(--line)",
-                    }}
-                    onClick={() => {
-                      selectOption(opt.option);
-                      setSubMode("3d");
-                    }}
-                  >
+                  <button key={opt.option} type="button" className="panel" style={{ padding: 16, textAlign: "left", cursor: "pointer", borderColor: state.optionKey === opt.option ? "var(--accent)" : "var(--line)" }} onClick={() => { selectOption(opt.option); setSubMode("3d"); }}>
                     <span className="eyebrow">Option {opt.option}</span>
                     <h3 className="serif-title" style={{ fontSize: "1.4rem", marginTop: 4 }}>{target.project.name}</h3>
                     <p className="helper">{target.floors.length} storey(s) · {target.plot.width_mm} × {target.plot.depth_mm} mm</p>
-                    <span className="pill pill-accent" style={{ marginTop: 8 }}>
-                      {target.floors.reduce((s, f) => s + (f.doors ?? []).length, 0)} doors ·{" "}
-                      {target.floors.reduce((s, f) => s + (f.windows ?? []).length, 0)} windows
-                    </span>
                   </button>
                 );
               })}
@@ -757,93 +1224,46 @@ export function BuildingViewer3D() {
 
           <div style={{ position: "absolute", top: 18, left: "50%", transform: "translateX(-50%)", zIndex: 12 }}>
             <div className="float-pills">
-              <button type="button" className={subMode === "3d" ? "active" : ""} onClick={() => setSubMode("3d")}>
-                3D view
-              </button>
-              <button type="button" className={subMode === "alt" ? "active" : ""} onClick={() => setSubMode("alt")}>
-                {tab === "exterior" ? "Elevation" : "Furniture"}
-              </button>
-              <button type="button" className={subMode === "compare" ? "active" : ""} onClick={() => setSubMode("compare")}>
-                Compare
-              </button>
+              <button type="button" className={subMode === "3d" ? "active" : ""} onClick={() => setSubMode("3d")}>3D view</button>
+              <button type="button" className={subMode === "alt" ? "active" : ""} onClick={() => setSubMode("alt")}>{tab === "exterior" ? "Elevation" : "Schedule"}</button>
+              <button type="button" className={subMode === "compare" ? "active" : ""} onClick={() => setSubMode("compare")}>Compare</button>
             </div>
           </div>
 
-          <button
-            type="button"
-            className="float-circle-btn"
-            style={{ position: "absolute", top: 18, right: 18, zIndex: 12 }}
-            aria-label={expanded ? "Show inspector" : "Expand 3D stage"}
-            onClick={() => setExpanded((v) => !v)}
-          >
+          <button type="button" className="float-circle-btn" style={{ position: "absolute", top: 18, right: 18, zIndex: 12 }} aria-label={expanded ? "Show inspector" : "Expand 3D stage"} onClick={() => setExpanded((v) => !v)}>
             <ExpandIcon size={16} />
           </button>
 
-          <div style={{ position: "absolute", bottom: 18, left: 18, zIndex: 12 }}>
+          <div style={{ position: "absolute", bottom: 18, left: 18, zIndex: 12, display: "flex", gap: 6 }}>
             {tab === "exterior" ? (
-              <select
-                aria-label="Camera preset"
-                className="float-select-pill"
-                value={extPreset}
-                onChange={(e) => {
-                  const p = e.target.value as ExteriorPreset;
-                  setExtPreset(p);
-                  setWalkthrough(false);
-                  if (p === "dusk") updateState({ lightingValue: 92 });
-                  else if (state.lightingValue > 80) updateState({ lightingValue: 68 });
-                }}
-              >
+              <select aria-label="Camera preset" className="float-select-pill" value={extPreset} onChange={(e) => { const p = e.target.value as ExteriorPreset; setExtPreset(p); setWalkthrough(false); if (p === "dusk") updateState({ lightingValue: 92 }); else if (state.lightingValue > 80) updateState({ lightingValue: 56 }); }}>
                 <option value="front">Front view</option>
                 <option value="garden">Garden / Rear</option>
                 <option value="side">Side elevation</option>
                 <option value="aerial">Aerial</option>
-                <option value="dusk">Dusk</option>
+                <option value="dusk">Night</option>
               </select>
             ) : (
-              <select
-                aria-label="Select room"
-                className="float-select-pill"
-                value={roomKind}
-                onChange={(e) => {
-                  setRoomKind(e.target.value as "living" | "kitchen" | "bedroom");
-                  setWalkthrough(false);
-                }}
-              >
-                <option value="living">Living room</option>
-                <option value="kitchen">Kitchen</option>
-                <option value="bedroom">Bedroom</option>
-              </select>
+              <>
+                {model.floors.length > 1 && (
+                  <select aria-label="Floor" className="float-select-pill" value={activeFloorIdx} onChange={(e) => { setActiveFloorIdx(Number(e.target.value)); setSelectedRoomId(""); }}>
+                    {model.floors.map((f) => <option key={f.id} value={f.index}>F{f.index}</option>)}
+                  </select>
+                )}
+                <select aria-label="Select room" className="float-select-pill" value={selectedRoom?.id ?? ""} onChange={(e) => { setSelectedRoomId(e.target.value); setSelectedFurnId(null); setWalkthrough(false); }}>
+                  {interiorRooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                </select>
+              </>
             )}
           </div>
 
           <div style={{ position: "absolute", bottom: 18, left: "50%", transform: "translateX(-50%)", zIndex: 12 }}>
             <div className="dark-cam-bar" role="toolbar" aria-label="3D camera controls">
-              <button type="button" title="Reset view" onClick={() => (tab === "exterior" ? moveCameraToPreset("front") : focusCameraOnRoom())}>
-                <PanIcon size={17} />
-              </button>
-              <button type="button" className={!walkthrough ? "active" : ""} title="Orbit mode" onClick={() => setWalkthrough(false)}>
-                <OrbitIcon size={17} />
-              </button>
-              <button
-                type="button"
-                title="Zoom closer"
-                onClick={() => {
-                  const cam = cameraRef.current;
-                  const orb = orbitRef.current;
-                  if (cam && orb) {
-                    cam.position.lerp(orb.target, 0.2);
-                    orb.update();
-                  }
-                }}
-              >
-                <ZoomIcon size={17} />
-              </button>
-              <button type="button" title="Cycle lighting" onClick={() => updateState({ lightingValue: (state.lightingValue + 30) % 100 })}>
-                <SunIcon size={17} />
-              </button>
-              <button type="button" title="Save snapshot PNG" onClick={captureSnapshot}>
-                <CameraIcon size={17} />
-              </button>
+              <button type="button" title="Reset view" onClick={() => (tab === "exterior" ? moveCameraToPreset("front") : focusCameraOnRoom())}><PanIcon size={17} /></button>
+              <button type="button" className={!walkthrough ? "active" : ""} title="Orbit mode" onClick={() => setWalkthrough(false)}><OrbitIcon size={17} /></button>
+              <button type="button" title="Zoom closer" onClick={() => { const cam = cameraRef.current; const orb = orbitRef.current; if (cam && orb) { cam.position.lerp(orb.target, 0.2); orb.update(); } }}><ZoomIcon size={17} /></button>
+              <button type="button" title="Cycle Day / Golden / Night" onClick={() => updateState({ lightingValue: state.lightingValue < 28 ? 56 : state.lightingValue < 72 ? 92 : 18 })}><SunIcon size={17} /></button>
+              <button type="button" title="Save snapshot PNG" onClick={captureSnapshot}><CameraIcon size={17} /></button>
             </div>
           </div>
 
@@ -851,9 +1271,7 @@ export function BuildingViewer3D() {
             <div className="walk-pad" aria-label="Walkthrough movement controls">
               <div className="walk-hint">Drag to look · WASD / pad</div>
               <div className="walk-grid">
-                <span />
-                <button type="button" className="btn btn-sm" onPointerDown={() => setWalkMove(1, 0)} onPointerUp={() => setWalkMove(0, 0)} onPointerLeave={() => setWalkMove(0, 0)}>▲</button>
-                <span />
+                <span /><button type="button" className="btn btn-sm" onPointerDown={() => setWalkMove(1, 0)} onPointerUp={() => setWalkMove(0, 0)} onPointerLeave={() => setWalkMove(0, 0)}>▲</button><span />
                 <button type="button" className="btn btn-sm" onPointerDown={() => setWalkMove(0, -1)} onPointerUp={() => setWalkMove(0, 0)} onPointerLeave={() => setWalkMove(0, 0)}>◀</button>
                 <button type="button" className="btn btn-sm" onPointerDown={() => setWalkMove(-1, 0)} onPointerUp={() => setWalkMove(0, 0)} onPointerLeave={() => setWalkMove(0, 0)}>▼</button>
                 <button type="button" className="btn btn-sm" onPointerDown={() => setWalkMove(0, 1)} onPointerUp={() => setWalkMove(0, 0)} onPointerLeave={() => setWalkMove(0, 0)}>▶</button>
@@ -862,19 +1280,7 @@ export function BuildingViewer3D() {
           )}
 
           {statusMsg && (
-            <div
-              style={{
-                position: "absolute",
-                top: 18,
-                left: 18,
-                background: "rgba(255,255,255,0.92)",
-                padding: "6px 12px",
-                borderRadius: 999,
-                border: "1px solid var(--line)",
-                fontSize: "0.78rem",
-                zIndex: 12,
-              }}
-            >
+            <div style={{ position: "absolute", top: 18, left: 18, background: "rgba(255,255,255,0.92)", padding: "6px 12px", borderRadius: 999, border: "1px solid var(--line)", fontSize: "0.78rem", zIndex: 12 }}>
               {statusMsg}
             </div>
           )}
@@ -884,137 +1290,97 @@ export function BuildingViewer3D() {
           <div className="thumb-strip">
             {tab === "exterior" ? (
               <>
-                <button
-                  type="button"
-                  className={`thumb-card ${extPreset === "front" && state.lightingValue < 80 ? "active" : ""}`}
-                  onClick={() => {
-                    setWalkthrough(false);
-                    setSubMode("3d");
-                    setExtPreset("front");
-                    updateState({ lightingValue: 68 });
-                  }}
-                >
-                  <div className="thumb-box" style={{ background: "linear-gradient(135deg, #c9b9a3, #6e6353)" }}>
-                    Live 3D
-                  </div>
+                <button type="button" className={`thumb-card ${extPreset === "front" && state.lightingValue < 72 ? "active" : ""}`} onClick={() => { setWalkthrough(false); setSubMode("3d"); setExtPreset("front"); updateState({ lightingValue: 56 }); }}>
+                  <div className="thumb-box" style={{ background: "linear-gradient(135deg, #c9b9a3, #6e6353)" }}>Live 3D</div>
                   <span className="thumb-label">Front</span>
                 </button>
-                <button
-                  type="button"
-                  className={`thumb-card ${extPreset === "garden" ? "active" : ""}`}
-                  onClick={() => {
-                    setWalkthrough(false);
-                    setSubMode("3d");
-                    setExtPreset("garden");
-                    updateState({ lightingValue: 55 });
-                  }}
-                >
-                  <div className="thumb-box" style={{ background: "linear-gradient(135deg, #8ea07d, #3a4f38)" }}>
-                    Live 3D
-                  </div>
+                <button type="button" className={`thumb-card ${extPreset === "garden" ? "active" : ""}`} onClick={() => { setWalkthrough(false); setSubMode("3d"); setExtPreset("garden"); updateState({ lightingValue: 18 }); }}>
+                  <div className="thumb-box" style={{ background: "linear-gradient(135deg, #8ea07d, #3a4f38)" }}>Live 3D</div>
                   <span className="thumb-label">Garden</span>
                 </button>
-                <button
-                  type="button"
-                  className={`thumb-card ${extPreset === "dusk" || state.lightingValue >= 80 ? "active" : ""}`}
-                  onClick={() => {
-                    setWalkthrough(false);
-                    setSubMode("3d");
-                    setExtPreset("dusk");
-                    updateState({ lightingValue: 92 });
-                  }}
-                >
-                  <div className="thumb-box" style={{ background: "linear-gradient(135deg, #525c73, #232834)" }}>
-                    Live 3D
-                  </div>
-                  <span className="thumb-label">Dusk</span>
+                <button type="button" className={`thumb-card ${extPreset === "dusk" || state.lightingValue >= 72 ? "active" : ""}`} onClick={() => { setWalkthrough(false); setSubMode("3d"); setExtPreset("dusk"); updateState({ lightingValue: 92 }); }}>
+                  <div className="thumb-box" style={{ background: "linear-gradient(135deg, #323c52, #121722)" }}>Live 3D</div>
+                  <span className="thumb-label">Night</span>
                 </button>
               </>
             ) : (
-              (["living", "kitchen", "bedroom"] as const).map((rk) => (
-                <button
-                  key={rk}
-                  type="button"
-                  className={`thumb-card ${roomKind === rk ? "active" : ""}`}
-                  onClick={() => {
-                    setWalkthrough(false);
-                    setSubMode("3d");
-                    setRoomKind(rk);
-                    router.replace("/viewer?tab=interior");
-                  }}
-                >
-                  <div
-                    className="thumb-box"
-                    style={{
-                      background:
-                        rk === "living"
-                          ? "linear-gradient(135deg, #c7b194, #6a5640)"
-                          : rk === "kitchen"
-                            ? "linear-gradient(135deg, #a67c52, #4d3724)"
-                            : "linear-gradient(135deg, #b8ab9a, #5c544a)",
-                    }}
-                  >
-                    Live 3D
-                  </div>
-                  <span className="thumb-label">
-                    {rk === "living" ? "Living room" : rk === "kitchen" ? "Kitchen" : "Bedroom"}
-                  </span>
+              interiorRooms.slice(0, 4).map((r) => (
+                <button key={r.id} type="button" className={`thumb-card ${selectedRoom?.id === r.id ? "active" : ""}`} onClick={() => { setWalkthrough(false); setSubMode("3d"); setSelectedRoomId(r.id); setSelectedFurnId(null); router.replace("/viewer?tab=interior"); }}>
+                  <div className="thumb-box" style={{ background: `linear-gradient(135deg, ${activePalette.floor_hex}, ${activePalette.wood_hex})` }}>Live 3D</div>
+                  <span className="thumb-label">{r.name}</span>
                 </button>
               ))
             )}
           </div>
 
           <button type="button" className={`walkthrough-btn ${walkthrough ? "active" : ""}`} onClick={() => setWalkthrough((v) => !v)}>
-            <WalkIcon size={19} />
-            <span>{walkthrough ? "Exit walk" : "Walkthrough"}</span>
+            <WalkIcon size={19} /><span>{walkthrough ? "Exit walk" : "Walkthrough"}</span>
           </button>
         </div>
       </div>
 
-      {/* 5-View Geometry-Locked Illustrative Concept Renders Modal */}
       {renderModalOpen && (
         <div className="modal-backdrop" onClick={() => setRenderModalOpen(false)}>
-          <div className="modal-card" style={{ maxWidth: 880 }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card" style={{ maxWidth: 920 }} onClick={(e) => e.stopPropagation()}>
             <div className="card-head">
               <div>
                 <span className="eyebrow">ILLUSTRATIVE — Depth &amp; Edge Conditioned</span>
-                <h2 className="serif-title" style={{ fontSize: "1.6rem" }}>
-                  5-view geometry-locked renders
-                </h2>
+                <h2 className="serif-title" style={{ fontSize: "1.6rem" }}>5-view geometry-locked renders</h2>
               </div>
-              <button type="button" className="btn btn-sm" onClick={() => setRenderModalOpen(false)}>
-                Close
-              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setRenderModalOpen(false)}>Close</button>
             </div>
 
-            {renderBusy && <div className="helper">Rendering 5 views with depth + edge alignment checks…</div>}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+              <div className="segmented-abc" style={{ maxWidth: 260 }}>
+                <button type="button" className={renderPassTab === "stylized" ? "active" : ""} onClick={() => setRenderPassTab("stylized")}>Render</button>
+                <button type="button" className={renderPassTab === "depth" ? "active" : ""} onClick={() => setRenderPassTab("depth")}>Depth pass</button>
+                <button type="button" className={renderPassTab === "edge" ? "active" : ""} onClick={() => setRenderPassTab("edge")}>Edge pass</button>
+              </div>
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <span className={`pill ${controlnetReady ? "pill-ok" : "pill-warn"}`}>
+                  {controlnetReady ? "ControlNet AI Active" : "Offline Preview Mode"}
+                </span>
+                <button type="button" className="btn btn-sm" onClick={() => void generateFiveViews(facadeStyle.replace("_", " "), "day")}>Day</button>
+                <button type="button" className="btn btn-sm" onClick={() => void generateFiveViews(facadeStyle.replace("_", " "), "golden")}>Golden</button>
+                <button type="button" className="btn btn-sm" onClick={() => void generateFiveViews(facadeStyle.replace("_", " "), "night")}>Night</button>
+              </div>
+            </div>
+
+            {renderBatch?.adapter_explanation && (
+              <p className="helper" style={{ marginBottom: 10, fontSize: "0.75rem" }}>
+                {renderBatch.adapter_explanation}
+              </p>
+            )}
+            {renderBusy && <div className="helper">Rendering 5 views…</div>}
             {renderBatch && (
-              <>
-                <div className="helper">
-                  Adapter: <strong>{renderBatch.adapter_name}</strong> · All views locked:{" "}
-                  <strong>{renderBatch.all_views_aligned ? "YES" : "NO"}</strong> · {renderBatch.illustrative_label}
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
-                  {renderBatch.views.map((v) => (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
+                {renderBatch.views.map((v) => {
+                  const src =
+                    renderPassTab === "depth"
+                      ? v.depth_data_url
+                      : renderPassTab === "edge"
+                        ? v.edge_data_url
+                        : v.image_data_url;
+                  return (
                     <div key={v.camera_id} className="panel">
-                      {v.image_data_url && (
-                        <img src={v.image_data_url} alt={v.label} style={{ width: "100%", display: "block" }} />
-                      )}
+                      {src && <img src={src} alt={`${v.label} ${renderPassTab}`} style={{ width: "100%", display: "block" }} />}
                       <div style={{ padding: 10 }}>
                         <div className="card-head">
                           <strong style={{ fontSize: "0.86rem" }}>{v.label}</strong>
-                          <span className={`pill ${v.alignment.passed ? "pill-ok" : "pill-warn"}`}>
-                            Lock {Math.round(v.alignment.opening_lock_score * 100)}%
-                          </span>
+                          <span className={`pill ${v.alignment.passed ? "pill-ok" : "pill-warn"}`}>Lock {Math.round(v.alignment.opening_lock_score * 100)}%</span>
                         </div>
-                        <span className="helper">
-                          Edge recall: {Math.round(v.alignment.edge_recall * 100)}% · ILLUSTRATIVE
-                        </span>
+                        <span className="helper">Edge recall: {Math.round(v.alignment.edge_recall * 100)}% · ILLUSTRATIVE</span>
                       </div>
                     </div>
-                  ))}
-                </div>
-              </>
+                  );
+                })}
+              </div>
+            )}
+            {exteriorPlan?.render_prompt && (
+              <div className="summary-card" style={{ marginTop: 12 }}>
+                <strong style={{ fontSize: "0.78rem" }}>Conditioned Prompt</strong>
+                <span className="helper" style={{ fontSize: "0.72rem" }}>{exteriorPlan.render_prompt}</span>
+              </div>
             )}
           </div>
         </div>

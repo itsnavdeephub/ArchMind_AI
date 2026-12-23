@@ -82,6 +82,7 @@ def compute_score(
     requirements: Requirements,
     enable_vastu: bool,
     min_door_wall_mm: int = 1000,
+    door_edges_by_floor: dict[int, list[tuple[str, str]]] | None = None,
 ) -> ScoreBreakdown:
     """Compute transparent soft score breakdown from solved room rectangles."""
     details: list[str] = []
@@ -138,18 +139,73 @@ def compute_score(
                 daylight_score += pts
                 details.append(f"f{floor_index}: {r.spec.id} daylight exterior (+{pts})")
 
-    # 3. Circulation compactness score (max 30)
+    # 3. Livability-aware circulation & privacy score (max 30)
     total_area = 0
     circ_area = 0
+    room_by_id: dict[str, PlacedRoom] = {}
+    has_bedroom = False
     for rooms in placed_by_floor.values():
         for r in rooms:
+            room_by_id[r.spec.id] = r
             if r.spec.is_exterior:
                 continue
             total_area += r.area
             if r.spec.is_circulation:
                 circ_area += r.area
+            if r.spec.room_type in (RoomType.BEDROOM, RoomType.MASTER_BEDROOM):
+                has_bedroom = True
+
     circ_pct = round((circ_area / total_area) * 100.0, 2) if total_area > 0 else 0.0
-    circ_score = max(0, min(30, int(round(30 - circ_pct * 1.2))))
+    # Real residential circulation sweet spot is ~8–16%. Zero dedicated circulation with
+    # bedrooms causes awkward walk-through rooms, while >20% wastes buildable floor area.
+    if circ_pct < 8.0:
+        if has_bedroom and total_area > 45_000_000:
+            circ_score = int(round(14 + (circ_pct / 8.0) * 12))  # 14..26 instead of false 30/30
+        else:
+            circ_score = int(round(22 + (circ_pct / 8.0) * 8))
+    elif circ_pct <= 16.0:
+        circ_score = 30
+    else:
+        circ_score = max(4, int(round(30 - (circ_pct - 16.0) * 1.6)))
+
+    # Penalize broken privacy / circulation topology in actual door graph!
+    if door_edges_by_floor:
+        bath_parent_count = 0
+        walkthrough_bed_count = 0
+        bath_to_food_count = 0
+        for f_idx, edges in door_edges_by_floor.items():
+            for par_id, child_id in edges:
+                par = room_by_id.get(par_id)
+                child = room_by_id.get(child_id)
+                if not par or not child:
+                    continue
+                if par.spec.room_type in (RoomType.BATHROOM, RoomType.TOILET):
+                    bath_parent_count += 1
+                    details.append(
+                        f"CRITICAL f{f_idx}: '{child.spec.id}' accessed through bathroom '{par.spec.id}' (-30)"
+                    )
+                if (
+                    par.spec.room_type in (RoomType.BEDROOM, RoomType.MASTER_BEDROOM)
+                    and child.spec.room_type in (RoomType.BEDROOM, RoomType.MASTER_BEDROOM, RoomType.LIVING, RoomType.DINING, RoomType.KITCHEN)
+                ):
+                    walkthrough_bed_count += 1
+                    details.append(
+                        f"f{f_idx}: walk-through bedroom '{par.spec.id}' -> '{child.spec.id}' (-10)"
+                    )
+                if {par.spec.room_type, child.spec.room_type} in (
+                    {RoomType.BATHROOM, RoomType.KITCHEN},
+                    {RoomType.TOILET, RoomType.KITCHEN},
+                    {RoomType.TOILET, RoomType.DINING},
+                ):
+                    bath_to_food_count += 1
+                    details.append(f"f{f_idx}: bathroom/toilet opens to kitchen/dining (-10)")
+
+        if bath_parent_count > 0:
+            circ_score = 0
+        else:
+            circ_score = max(0, circ_score - walkthrough_bed_count * 10 - bath_to_food_count * 10)
+
+    circ_score = max(0, min(30, circ_score))
     details.append(f"circulation share {circ_pct}% (+{circ_score}/30)")
 
     # 4. Optional Vastu score

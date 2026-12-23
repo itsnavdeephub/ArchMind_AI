@@ -11,6 +11,8 @@
     "test:3d": "node --test tests/viewer3d.test.ts"
   },
   "dependencies": {
+    "@types/leaflet": "^1.9.23",
+    "leaflet": "^1.9.4",
     "next": "^16.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

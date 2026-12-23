@@ -1669,7 +1669,8 @@ textarea {
 }
 
 @media (max-width: 720px) {
-  .studio-body {
+  .studio-body,
+  .studio-body.no-inspector {
     grid-template-columns: 1fr;
     padding-bottom: 66px;
   }

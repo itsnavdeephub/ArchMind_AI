@@ -12,8 +12,10 @@ import {
 import {
   API_BASE,
   downloadBlobFromPost,
+  isConversationalProposalPrompt,
   type CostEstimateDto,
   type EditOutcomeDto,
+  type EditProposalResponseDto,
   type GenerateLayoutsRequestDto,
   type SavedProjectSummary,
   type SolveResponseDto,
@@ -21,12 +23,19 @@ import {
   type StudioOptionDto,
   type StudioValidateResponse,
 } from "../lib/studioApi";
+import { EditProposalModal } from "./EditProposalModal";
 import { getOption, STUDIO_OPTIONS, type OptionKey, type StudioModelOption } from "../lib/studioModels";
 import { parseRatesCsv, type ImportedRate } from "../lib/takeoff";
 import type { BuildingModel } from "../types/building";
 
 export type StyleKey = "warm-modern" | "minimal" | "traditional";
-export type ExteriorMaterialKey = "brick" | "limestone" | "teak";
+export type ExteriorMaterialKey =
+  | "brick"
+  | "limestone"
+  | "teak"
+  | "basalt"
+  | "sandstone"
+  | "lime_plaster";
 export type InteriorFinishKey = "oak" | "linen" | "stone";
 
 export interface ManualQuoteEntry {
@@ -37,6 +46,8 @@ export interface ManualQuoteEntry {
   source: string;
   date: string;
 }
+
+const STORAGE_KEY = "archmind_studio_state_v1";
 
 export interface StudioDesignState {
   optionKey: OptionKey;
@@ -54,7 +65,8 @@ export interface StudioDesignState {
   interiorFinish: InteriorFinishKey;
   interiorStyle: string;
   lightingValue: number;
-  modelsByOption: Record<OptionKey, BuildingModel>;
+  modelsByOption: Partial<Record<OptionKey, BuildingModel>>;
+  isGeneratedSet: boolean;
   activeProjectId: string | null;
 }
 
@@ -81,6 +93,7 @@ const INITIAL_STATE: StudioDesignState = {
   interiorStyle: "Warm minimal",
   lightingValue: 68,
   modelsByOption: DEFAULT_MODELS,
+  isGeneratedSet: false,
   activeProjectId: null,
 };
 
@@ -88,6 +101,7 @@ interface StudioContextValue {
   state: StudioDesignState;
   activeOption: StudioModelOption;
   activeModel: BuildingModel;
+  availableOptions: OptionKey[];
   savedLabel: string;
   backendStatus: "checking" | "online" | "offline";
   extractorMode: string | null;
@@ -111,6 +125,9 @@ interface StudioContextValue {
   refreshBackendValidationAndCost: (modelOverride?: BuildingModel) => Promise<void>;
   uploadRatesCsvToBackend: (file: File) => Promise<CostEstimateDto>;
   applyEditCommand: (text: string) => Promise<EditOutcomeDto>;
+  proposeConversationalEdit: (text: string, lockedRoomIds?: string[]) => Promise<EditProposalResponseDto>;
+  acceptPendingProposal: () => Promise<void>;
+  discardPendingProposal: () => void;
   runLayoutSolver: (req: GenerateLayoutsRequestDto) => Promise<SolveResponseDto>;
   saveActiveToProject: () => Promise<{ id: string } | null>;
   loadSavedProjectIntoStudio: (projectId: string) => Promise<void>;
@@ -139,10 +156,55 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [importedRates, setImportedRates] = useState<Record<string, ImportedRate>>({});
   const [manualQuotes, setManualQuotes] = useState<Record<string, ManualQuoteEntry>>({});
   const [lastEditOutcome, setLastEditOutcome] = useState<EditOutcomeDto | null>(null);
+  const [pendingProposal, setPendingProposal] = useState<EditProposalResponseDto | null>(null);
+  const [proposalBusy, setProposalBusy] = useState(false);
+  const [proposalError, setProposalError] = useState<string | null>(null);
+  const [hydrated, setHydrated] = useState(false);
+
+  // Restore full persisted studio preferences, notes & generated models after mount.
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<StudioDesignState>;
+        setState((prev) => ({
+          ...prev,
+          ...parsed,
+          modelsByOption:
+            parsed.modelsByOption && Object.keys(parsed.modelsByOption).length > 0
+              ? parsed.modelsByOption
+              : prev.modelsByOption,
+        }));
+      }
+    } catch {
+      /* ignore corrupt storage */
+    } finally {
+      setHydrated(true);
+    }
+  }, []);
+
+  // Persist complete state across browser refreshes (Bug 8 fix).
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      /* ignore quota errors */
+    }
+  }, [state, hydrated]);
 
   const safeModels = state.modelsByOption ?? DEFAULT_MODELS;
+  const availableOptions = useMemo<OptionKey[]>(() => {
+    const keys: OptionKey[] = ["A", "B", "C"];
+    if (!state.isGeneratedSet) return keys;
+    const present = keys.filter((k) => Boolean(safeModels[k]?.floors && safeModels[k]?.plot));
+    return present.length > 0 ? present : ["A"];
+  }, [safeModels, state.isGeneratedSet]);
+
   const activeModel =
-    safeModels[state.optionKey] ?? DEFAULT_MODELS[state.optionKey] ?? DEFAULT_MODELS.A;
+    safeModels[state.optionKey] ??
+    safeModels[availableOptions[0]] ??
+    DEFAULT_MODELS.A;
   const activeOption = useMemo<StudioModelOption>(() => {
     const base = getOption(state.optionKey);
     const floorsCount = activeModel?.floors?.length ?? base.model.floors.length;
@@ -208,7 +270,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             }
           }
           setState((prev) =>
-            prev.activeProjectId ? prev : { ...prev, modelsByOption: nextModels },
+            prev.activeProjectId || prev.isGeneratedSet
+              ? prev
+              : { ...prev, modelsByOption: nextModels, isGeneratedSet: false },
           );
         }
         await refreshSavedProjects();
@@ -401,6 +465,77 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     [state.activeProjectId, userEmail, activeModel, updateActiveModel],
   );
 
+  const proposeConversationalEdit = useCallback(
+    async (text: string, lockedRoomIds: string[] = []): Promise<EditProposalResponseDto> => {
+      setProposalBusy(true);
+      setProposalError(null);
+      try {
+        const res = await fetch(`${API_BASE}/api/studio/edit/propose`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: activeModel,
+            message: text,
+            locked_room_ids: lockedRoomIds,
+            budget_limit_inr: state.budgetCapInr ?? undefined,
+            rates_csv_text: ratesCsvText ?? undefined,
+          }),
+        });
+        if (!res.ok) {
+          const body = await res.text();
+          throw new Error(`Proposal API error (${res.status}): ${body.slice(0, 180)}`);
+        }
+        const prop = (await res.json()) as EditProposalResponseDto;
+        setPendingProposal(prop);
+        return prop;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Could not reach /api/studio/edit/propose.";
+        setProposalError(msg);
+        throw err;
+      } finally {
+        setProposalBusy(false);
+      }
+    },
+    [activeModel, state.budgetCapInr, ratesCsvText],
+  );
+
+  const acceptPendingProposal = useCallback(async () => {
+    if (!pendingProposal?.proposed_model) return;
+    setProposalBusy(true);
+    setProposalError(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/studio/edit/accept`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          proposed_model: pendingProposal.proposed_model,
+          summary: pendingProposal.summary,
+          original_message: pendingProposal.original_message,
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        throw new Error(`Could not accept proposal (${res.status}): ${body.slice(0, 180)}`);
+      }
+      const data = (await res.json()) as { model: BuildingModel; version: number };
+      updateActiveModel(data.model, `Accepted v${data.version}`);
+      setPendingProposal(null);
+      setSavedLabel(`Applied v${data.version}`);
+    } catch (err) {
+      setProposalError(err instanceof Error ? err.message : "Could not accept proposal.");
+    } finally {
+      setProposalBusy(false);
+    }
+  }, [pendingProposal, updateActiveModel]);
+
+  const discardPendingProposal = useCallback(() => {
+    setPendingProposal(null);
+    setProposalError(null);
+  }, []);
+
+  // Expose helper check on context users via import of isConversationalProposalPrompt
+  void isConversationalProposalPrompt;
+
   const runLayoutSolver = useCallback(
     async (req: GenerateLayoutsRequestDto): Promise<SolveResponseDto> => {
       const res = await fetch(`${API_BASE}/api/studio/generate-layouts`, {
@@ -417,20 +552,24 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         setState((prev) => {
           setPast((p) => [...p.slice(-24), prev]);
           setFuture([]);
-          const updatedModels = { ...(prev.modelsByOption ?? DEFAULT_MODELS) };
+          // NEVER retain sample-house fallbacks inside generated layout slots (Bug 1 fix)!
+          const generatedModels: Partial<Record<OptionKey, BuildingModel>> = {};
           const keys: OptionKey[] = ["A", "B", "C"];
           data.layouts.forEach((lay, i) => {
-            if (keys[i]) updatedModels[keys[i]] = lay.model;
+            if (keys[i] && lay.building_model) {
+              generatedModels[keys[i]] = lay.building_model;
+            }
           });
           return {
             ...prev,
             optionKey: "A",
             projectName: req.project_name || prev.projectName,
-            modelsByOption: updatedModels,
+            modelsByOption: generatedModels,
+            isGeneratedSet: true,
             activeProjectId: null,
           };
         });
-        setSavedLabel(`Generated ${data.layouts.length} layouts`);
+        setSavedLabel(`Generated ${data.layouts.length} layout(s)`);
       }
       return data;
     },
@@ -438,6 +577,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   );
 
   const saveActiveToProject = useCallback(async (): Promise<{ id: string } | null> => {
+    const brief = {
+      styleKey: state.styleKey,
+      mustHaves: state.mustHaves,
+      notes: state.notes,
+      budgetCapInr: state.budgetCapInr,
+      residents: state.residents,
+      locationLabel: state.locationLabel,
+      exteriorMaterial: state.exteriorMaterial,
+      interiorFinish: state.interiorFinish,
+      interiorStyle: state.interiorStyle,
+      lightingValue: state.lightingValue,
+    };
     const res = await fetch(`${API_BASE}/api/projects`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -450,6 +601,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         longitude_deg: Number.isFinite(Number(state.lon)) ? Number(state.lon) : null,
         share_location_exact: false,
         retain_photos: true,
+        brief,
       }),
     });
     if (res.status === 401) return null;
@@ -462,7 +614,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setSavedLabel("Saved to cloud");
     await refreshSavedProjects();
     return { id: created.id };
-  }, [state.projectName, state.optionKey, state.lat, state.lon, activeModel, updateState, refreshSavedProjects]);
+  }, [state, activeModel, updateState, refreshSavedProjects]);
 
   const loadSavedProjectIntoStudio = useCallback(async (projectId: string) => {
     const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(projectId)}`, {
@@ -470,14 +622,23 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) throw new Error(`Failed to load project (${res.status})`);
     const data = (await res.json()) as {
-      project: { id: string; name: string; latest_version: number; latitude_deg: number | null; longitude_deg: number | null };
+      project: {
+        id: string;
+        name: string;
+        latest_version: number;
+        latitude_deg: number | null;
+        longitude_deg: number | null;
+        brief?: Partial<StudioDesignState> | null;
+      };
       latest: { model: BuildingModel };
     };
+    const brief = data.project.brief ?? {};
     setState((prev) => {
       setPast((p) => [...p.slice(-24), prev]);
       setFuture([]);
       return {
         ...prev,
+        ...brief,
         projectName: data.project.name,
         activeProjectId: data.project.id,
         lat: data.project.latitude_deg !== null ? String(data.project.latitude_deg) : prev.lat,
@@ -544,6 +705,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       state,
       activeOption,
       activeModel,
+      availableOptions,
       savedLabel,
       backendStatus,
       extractorMode,
@@ -567,6 +729,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       refreshBackendValidationAndCost,
       uploadRatesCsvToBackend,
       applyEditCommand,
+      proposeConversationalEdit,
+      acceptPendingProposal,
+      discardPendingProposal,
       runLayoutSolver,
       saveActiveToProject,
       loadSavedProjectIntoStudio,
@@ -577,6 +742,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       state,
       activeOption,
       activeModel,
+      availableOptions,
       savedLabel,
       backendStatus,
       extractorMode,
@@ -599,6 +765,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       refreshBackendValidationAndCost,
       uploadRatesCsvToBackend,
       applyEditCommand,
+      proposeConversationalEdit,
+      acceptPendingProposal,
+      discardPendingProposal,
       runLayoutSolver,
       saveActiveToProject,
       loadSavedProjectIntoStudio,
@@ -607,7 +776,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>;
+  return (
+    <StudioContext.Provider value={value}>
+      {children}
+      <EditProposalModal
+        proposal={pendingProposal}
+        busy={proposalBusy}
+        error={proposalError}
+        onAccept={acceptPendingProposal}
+        onDiscard={discardPendingProposal}
+      />
+    </StudioContext.Provider>
+  );
 }
 
 export function useStudio(): StudioContextValue {

@@ -47,6 +47,61 @@ STYLE_PALETTES: dict[str, dict[int, tuple[int, int, int]]] = {
         CAT_STAIR: (178, 181, 184),
         CAT_ROOF: (162, 166, 170),
     },
+    "modern": {
+        0: (206, 222, 238),
+        CAT_PLOT: (168, 190, 154),
+        CAT_FLOOR: (212, 206, 198),
+        CAT_WALL_EXT: (236, 234, 228),
+        CAT_WALL_INT: (224, 222, 216),
+        CAT_DOOR: (96, 66, 40),
+        CAT_WINDOW: (82, 134, 162),
+        CAT_STAIR: (170, 173, 176),
+        CAT_ROOF: (118, 124, 132),
+    },
+    "minimalist": {
+        0: (220, 229, 238),
+        CAT_PLOT: (196, 205, 188),
+        CAT_FLOOR: (224, 220, 214),
+        CAT_WALL_EXT: (246, 245, 242),
+        CAT_WALL_INT: (236, 235, 232),
+        CAT_DOOR: (112, 92, 74),
+        CAT_WINDOW: (116, 152, 172),
+        CAT_STAIR: (192, 193, 194),
+        CAT_ROOF: (186, 188, 189),
+    },
+    "traditional": {
+        0: (214, 222, 232),
+        CAT_PLOT: (166, 188, 142),
+        CAT_FLOOR: (200, 158, 122),
+        CAT_WALL_EXT: (232, 216, 188),
+        CAT_WALL_INT: (224, 208, 180),
+        CAT_DOOR: (102, 54, 26),
+        CAT_WINDOW: (92, 128, 148),
+        CAT_STAIR: (172, 138, 106),
+        CAT_ROOF: (158, 78, 52),
+    },
+    "luxury": {
+        0: (196, 210, 228),
+        CAT_PLOT: (146, 168, 138),
+        CAT_FLOOR: (214, 200, 180),
+        CAT_WALL_EXT: (224, 212, 194),
+        CAT_WALL_INT: (210, 198, 180),
+        CAT_DOOR: (68, 46, 28),
+        CAT_WINDOW: (66, 108, 132),
+        CAT_STAIR: (158, 146, 130),
+        CAT_ROOF: (84, 86, 92),
+    },
+    "indian contemporary": {
+        0: (212, 222, 234),
+        CAT_PLOT: (152, 178, 132),
+        CAT_FLOOR: (206, 180, 148),
+        CAT_WALL_EXT: (235, 223, 202),
+        CAT_WALL_INT: (226, 214, 192),
+        CAT_DOOR: (116, 68, 32),
+        CAT_WINDOW: (86, 138, 158),
+        CAT_STAIR: (174, 152, 126),
+        CAT_ROOF: (168, 92, 56),
+    },
     "contemporary tropical": {
         0: (194, 222, 238),
         CAT_PLOT: (152, 182, 134),
@@ -69,6 +124,15 @@ STYLE_PALETTES: dict[str, dict[int, tuple[int, int, int]]] = {
         CAT_STAIR: (174, 132, 98),
         CAT_ROOF: (168, 86, 58),
     },
+}
+
+EXTERIOR_WALL_TINTS: dict[str, tuple[int, int, int]] = {
+    "limestone": (233, 225, 210),
+    "brick": (185, 104, 70),
+    "teak": (184, 136, 86),
+    "basalt": (98, 104, 110),
+    "sandstone": (214, 178, 136),
+    "lime_plaster": (243, 240, 232),
 }
 
 
@@ -108,8 +172,29 @@ class DeterministicStylePreviewAdapter:
 
     mode: Literal["deterministic_offline_preview", "external_controlnet"] = "deterministic_offline_preview"
 
-    def stylize(self, passes: RenderedPassSet, style: str) -> np.ndarray:
-        palette = STYLE_PALETTES.get(style.strip().lower(), STYLE_PALETTES["modern minimalist"])
+    def stylize(
+        self,
+        passes: RenderedPassSet,
+        style: str,
+        material_key: str | None = None,
+        lighting_mode: str = "golden",
+    ) -> np.ndarray:
+        key = style.strip().lower().replace("_", " ")
+        palette = dict(STYLE_PALETTES.get(key, STYLE_PALETTES["modern minimalist"]))
+        if material_key and material_key in EXTERIOR_WALL_TINTS:
+            tint = EXTERIOR_WALL_TINTS[material_key]
+            palette[CAT_WALL_EXT] = tint
+            palette[CAT_WALL_INT] = tuple(max(0, min(255, c - 12)) for c in tint)
+
+        lm = lighting_mode.strip().lower()
+        if lm == "night":
+            palette[0] = (32, 42, 62)
+            palette[CAT_WINDOW] = (232, 186, 110)  # warm lit glazing
+            palette[CAT_PLOT] = (72, 90, 70)
+        elif lm == "golden":
+            palette[0] = (232, 214, 188)
+            palette[CAT_WINDOW] = (118, 148, 168)
+
         h, w = passes.cat_map.shape
         out = np.zeros((h, w, 3), dtype=np.float32)
 
@@ -126,12 +211,23 @@ class DeterministicStylePreviewAdapter:
             + 0.114 * passes.rgb[:, :, 2].astype(np.float32)
         ) / 255.0
         depth_norm = passes.depth_u8.astype(np.float32) / 255.0
-        tone = np.where(passes.cat_map > 0, 0.72 + 0.35 * orig_luma + 0.08 * depth_norm, 1.0)
+        if lm == "night":
+            tone = np.where(
+                passes.cat_map == CAT_WINDOW,
+                0.96 + 0.08 * orig_luma,
+                np.where(passes.cat_map > 0, 0.58 + 0.30 * orig_luma + 0.06 * depth_norm, 1.0),
+            )
+        elif lm == "golden":
+            tone = np.where(passes.cat_map > 0, 0.76 + 0.32 * orig_luma + 0.08 * depth_norm, 1.0)
+            warm = np.array([1.05, 1.0, 0.92], dtype=np.float32)
+            out *= np.where(passes.cat_map[:, :, None] > 0, warm, 1.0)
+        else:
+            tone = np.where(passes.cat_map > 0, 0.72 + 0.35 * orig_luma + 0.08 * depth_norm, 1.0)
         out *= tone[:, :, None]
 
         # Reinforce crisp architectural edges conditioned on passes.edge_u8.
         edge_mask = passes.edge_u8 > 127
-        out[edge_mask] *= 0.48
+        out[edge_mask] *= 0.44
 
         return np.clip(out, 0, 255).astype(np.uint8)
 
@@ -146,12 +242,26 @@ class ControlNetHTTPStyleAdapter:
         self.api_key = api_key
         self.conditioning_scale = conditioning_scale
 
-    def stylize(self, passes: RenderedPassSet, style: str) -> np.ndarray:
+    def stylize(
+        self,
+        passes: RenderedPassSet,
+        style: str,
+        material_key: str | None = None,
+        lighting_mode: str = "golden",
+        custom_prompt: str | None = None,
+    ) -> np.ndarray:
+        mat_clause = f", {material_key.replace('_', ' ')} facade finish" if material_key else ""
+        light_clause = {
+            "day": "bright crisp daylight",
+            "golden": "warm golden hour sunlight with long architectural shadows",
+            "night": "twilight architectural photography with warm 2700K interior and exterior sconce lighting",
+        }.get(lighting_mode.strip().lower(), "daylight photography")
+        prompt = custom_prompt or (
+            f"Photorealistic architectural exterior render in {style.replace('_', ' ')} style{mat_clause}, "
+            f"{light_clause}, landscaped garden, compound wall, preserve exact wall corners, doors, windows, and roofline."
+        )
         payload = {
-            "prompt": (
-                f"Architectural concept render in {style} style, daylight photography, "
-                "preserve exact wall corners, doors, windows, and roofline."
-            ),
+            "prompt": prompt,
             "base_rgb_png_b64": base64.b64encode(_png_bytes(passes.rgb)).decode("ascii"),
             "depth_map_png_b64": base64.b64encode(_png_bytes(passes.depth_u8)).decode("ascii"),
             "edge_map_png_b64": base64.b64encode(_png_bytes(passes.edge_u8)).decode("ascii"),
@@ -193,6 +303,32 @@ def build_default_style_adapter() -> StyleModelAdapter:
     return DeterministicStylePreviewAdapter()
 
 
+def _invoke_adapter(
+    adapter: StyleModelAdapter,
+    passes: RenderedPassSet,
+    style: str,
+    material_key: str | None,
+    lighting_mode: str,
+    custom_prompt: str | None,
+) -> np.ndarray:
+    if isinstance(adapter, ControlNetHTTPStyleAdapter):
+        return adapter.stylize(
+            passes,
+            style,
+            material_key=material_key,
+            lighting_mode=lighting_mode,
+            custom_prompt=custom_prompt,
+        )
+    if isinstance(adapter, DeterministicStylePreviewAdapter):
+        return adapter.stylize(
+            passes,
+            style,
+            material_key=material_key,
+            lighting_mode=lighting_mode,
+        )
+    return adapter.stylize(passes, style)
+
+
 def render_five_stylized_views(
     model: BuildingModel,
     style: str = "contemporary tropical",
@@ -201,6 +337,9 @@ def render_five_stylized_views(
     width_px: int = 640,
     height_px: int = 400,
     include_roof: bool = True,
+    material_key: str | None = None,
+    lighting_mode: str = "golden",
+    custom_prompt: str | None = None,
 ) -> RenderBatchReport:
     """Render 5 fixed camera views, condition style on depth+edges, label illustrative, verify lock."""
     chosen_adapter = adapter or build_default_style_adapter()
@@ -212,9 +351,17 @@ def render_five_stylized_views(
     results: list[StylizedViewResult] = []
     for cam in cameras:
         passes = render_camera_passes(model, cam, include_roof=include_roof)
-        raw_stylized = chosen_adapter.stylize(passes, style)
+        raw_stylized = _invoke_adapter(
+            chosen_adapter,
+            passes,
+            style,
+            material_key=material_key,
+            lighting_mode=lighting_mode,
+            custom_prompt=custom_prompt,
+        )
         alignment = measure_geometry_alignment(passes, raw_stylized)
-        labeled_img = stamp_illustrative_banner(raw_stylized, cam.label, style)
+        banner_style = f"{style} ({lighting_mode})" if lighting_mode else style
+        labeled_img = stamp_illustrative_banner(raw_stylized, cam.label, banner_style)
 
         paths: dict[str, str | None] = {
             "base_rgb": None,

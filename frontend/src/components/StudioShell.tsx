@@ -8,6 +8,7 @@ import { STUDIO_OPTIONS } from "../lib/studioModels";
 import {
   ArchMindLogo,
   BriefIcon,
+  CampusIcon,
   ChevronDownIcon,
   CloudCheckIcon,
   CostsIcon,
@@ -22,7 +23,7 @@ import {
 } from "./StudioIcons";
 import { useStudio } from "./StudioProvider";
 
-export type StudioTab = "brief" | "site" | "plan" | "exterior" | "interior" | "costs" | "account";
+export type StudioTab = "brief" | "site" | "plan" | "exterior" | "interior" | "costs" | "masterplan" | "account";
 
 interface StudioShellProps {
   activeTab: StudioTab;
@@ -40,6 +41,7 @@ const NAV_ITEMS: Array<{ tab: StudioTab; label: string; href: string; icon: Reac
   { tab: "exterior", label: "Exterior", href: "/viewer?tab=exterior", icon: <ExteriorIcon size={20} /> },
   { tab: "interior", label: "Interior", href: "/viewer?tab=interior", icon: <InteriorIcon size={20} /> },
   { tab: "costs", label: "Costs", href: "/costs", icon: <CostsIcon size={20} /> },
+  { tab: "masterplan", label: "Campus", href: "/masterplan", icon: <CampusIcon size={20} /> },
 ];
 
 export function StudioShell({
@@ -62,6 +64,7 @@ export function StudioShell({
     userInitials,
     userEmail,
     savedProjects,
+    availableOptions,
     selectOption,
     undo,
     redo,
@@ -155,23 +158,28 @@ export function StudioShell({
 
             {projectMenuOpen && (
               <div className="popover-menu left" role="menu">
-                <div className="popover-label">Concept Options (Live API)</div>
-                {STUDIO_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.option}
-                    type="button"
-                    className={`popover-item ${state.optionKey === opt.option && !state.activeProjectId ? "active" : ""}`}
-                    onClick={() => {
-                      selectOption(opt.option);
-                      setProjectMenuOpen(false);
-                    }}
-                  >
-                    <span>
-                      <strong>{opt.option}</strong> · {opt.title}
-                    </span>
-                    <span className="helper">{opt.model.floors.length}F</span>
-                  </button>
-                ))}
+                <div className="popover-label">
+                  {state.isGeneratedSet ? "Generated Layouts (Live API)" : "Concept Options (Live API)"}
+                </div>
+                {STUDIO_OPTIONS.filter((opt) => availableOptions.includes(opt.option)).map((opt) => {
+                  const target = state.modelsByOption?.[opt.option] ?? opt.model;
+                  return (
+                    <button
+                      key={opt.option}
+                      type="button"
+                      className={`popover-item ${state.optionKey === opt.option && !state.activeProjectId ? "active" : ""}`}
+                      onClick={() => {
+                        selectOption(opt.option);
+                        setProjectMenuOpen(false);
+                      }}
+                    >
+                      <span>
+                        <strong>{opt.option}</strong> · {target.project.name}
+                      </span>
+                      <span className="helper">{target.floors.length}F</span>
+                    </button>
+                  );
+                })}
                 {savedProjects.length > 0 && (
                   <>
                     <div className="popover-sep" />

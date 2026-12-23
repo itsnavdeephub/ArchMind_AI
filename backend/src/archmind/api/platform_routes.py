@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, Response as RawResponse
@@ -30,6 +32,7 @@ from archmind.platform import (
 from archmind.platform.rate_limit import SlidingWindowRateLimiter, build_default_limiters
 from archmind.rules import evaluate_bylaws, load_bylaws_yaml
 from archmind.site.weather_and_photos import SitePhotoStore
+from archmind.validation import validate_building_model
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 FIXTURES_DIR = REPO_ROOT / "fixtures"
@@ -64,6 +67,11 @@ class CreateProjectRequest(StrictBaseModel):
     longitude_deg: float | None = Field(default=None, ge=-180.0, le=180.0)
     share_location_exact: bool = False
     retain_photos: bool = True
+    brief: dict[str, Any] | None = None
+
+
+class BriefUpdateRequest(StrictBaseModel):
+    brief: dict[str, Any]
 
 
 class EditVersionRequest(StrictBaseModel):
@@ -113,9 +121,10 @@ def create_platform_router(
     bylaws_yaml: Path = DEFAULT_BYLAWS_YAML,
     rates_csv: Path = DEFAULT_RATES_CSV,
     limiters: dict[str, SlidingWindowRateLimiter] | None = None,
+    db: PlatformDB | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api", tags=["platform"])
-    db = PlatformDB(db_path)
+    db = db or PlatformDB(db_path)
     photo_store = SitePhotoStore(upload_dir)
     rate_limiters = limiters or build_default_limiters()
     cookie_secure = os.environ.get("ARCHMIND_COOKIE_SECURE", "false").lower() == "true"
@@ -232,7 +241,17 @@ def create_platform_router(
             longitude_deg=req.longitude_deg,
             share_location_exact=req.share_location_exact,
             retain_photos=req.retain_photos,
+            brief_dict=req.brief,
         )
+
+    @router.patch("/projects/{project_id}/brief")
+    def update_project_brief(
+        project_id: str,
+        req: BriefUpdateRequest,
+        user: dict = Depends(current_user),
+    ) -> dict:
+        owned_project(project_id, user)
+        return {"project": db.update_brief(project_id, req.brief)}
 
     @router.get("/projects/{project_id}")
     def get_project_detail(project_id: str, user: dict = Depends(current_user)) -> dict:
@@ -417,6 +436,15 @@ def create_platform_router(
         if not vdata:
             raise HTTPException(status_code=404, detail=f"Version {target_v} not found.")
         model = BuildingModel.model_validate(vdata["model"])
+        val_res = validate_building_model(model)
+        if not val_res.is_valid:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "message": f"Cannot export invalid design ({len(val_res.issues)} validation issue(s)).",
+                    "issues": [i.model_dump(mode="json") for i in val_res.issues],
+                },
+            )
         from archmind.cost.schemas import CostEstimate
         from archmind.rules.schemas import RuleEvaluationReport
 
@@ -437,11 +465,12 @@ def create_platform_router(
             cost_estimate=ce,
             location_info=loc_info,
         )
+        ascii_fname = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{project_id}_v{target_v}_report.pdf")
         return RawResponse(
             content=pdf_bytes,
             media_type="application/pdf",
             headers={
-                "Content-Disposition": f'attachment; filename="{project_id}_v{target_v}_report.pdf"',
+                "Content-Disposition": f"attachment; filename=\"{ascii_fname}\"; filename*=UTF-8''{quote(f'{project_id}_v{target_v}_report.pdf')}",
                 "X-Content-Type-Options": "nosniff",
             },
         )

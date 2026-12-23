@@ -3,7 +3,6 @@
 import { useMemo, useRef, useState } from "react";
 import { API_BASE } from "../lib/studioApi";
 import { formatInrShort } from "../lib/studioModels";
-import { calculateTakeoff } from "../lib/takeoff";
 import { AskArchMindCard } from "./AskArchMindCard";
 import {
   CheckIcon,
@@ -71,6 +70,7 @@ export function CostsWorkspace() {
     updateState,
     uploadRatesCsvToBackend,
     upsertManualQuote,
+    refreshBackendValidationAndCost,
   } = useStudio();
 
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -86,14 +86,10 @@ export function CostsWorkspace() {
   const [importErr, setImportErr] = useState<string | null>(null);
   const [askReply, setAskReply] = useState<string | null>(null);
 
-  const fallbackTakeoff = useMemo(() => calculateTakeoff(activeModel), [activeModel]);
+  // Authoritative backend calculation ONLY — never compute diverging client-side quantities!
   const backendLines = useMemo(
     () => new Map((costEstimate?.items ?? []).map((li) => [li.item_key, li])),
     [costEstimate],
-  );
-  const fallbackByKey = useMemo(
-    () => new Map(fallbackTakeoff.lines.map((l) => [l.itemKey, l])),
-    [fallbackTakeoff.lines],
   );
   const categories = [...BASE_CATEGORIES, ...extraCategories];
 
@@ -164,6 +160,7 @@ export function CostsWorkspace() {
   };
 
   const hasVerifiedTotals = costEstimate && costEstimate.total_expected !== null && costEstimate.total_expected > 0;
+  const flooringQty = backendLines.get("flooring")?.quantity;
 
   const inspector = (
     <>
@@ -259,9 +256,12 @@ export function CostsWorkspace() {
         placeholder="Find ways to save..."
         reply={askReply}
         onSubmit={(prompt) => {
-          const assumpCount = costEstimate?.assumptions.length ?? fallbackTakeoff.assumptions.length;
+          if (!costEstimate) {
+            setAskReply("Backend cost engine unavailable — start ./deploy/start_local.sh to calculate authoritative quantities.");
+            return;
+          }
           setAskReply(
-            `Query "${prompt}": ${fallbackTakeoff.enclosedAreaM2.toFixed(1)} m² enclosed across ${activeModel.floors.length} storey(s), ${assumpCount} stated takeoff assumption(s). Import a dated SOR/market CSV to get exact low/expected/high totals.`,
+            `Query "${prompt}": ${flooringQty?.toFixed(1) ?? "—"} m² enclosed flooring across ${activeModel.floors.length} storey(s), ${costEstimate.assumptions.length} backend assumption(s). Import a dated SOR/market CSV to get low/expected/high totals.`,
           );
         }}
       />
@@ -285,7 +285,7 @@ export function CostsWorkspace() {
             Project estimate
           </h1>
           <p className="stage-lead">
-            Add local quotes to complete your estimate.
+            Authoritative backend quantity takeoff ({costEstimate ? costEstimate.rate_file : "waiting for API"}).
           </p>
         </div>
 
@@ -307,6 +307,14 @@ export function CostsWorkspace() {
         </div>
       </div>
 
+      {!costEstimate && (
+        <div className="conflict-banner" style={{ marginTop: 14, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+          <span>Backend cost engine not yet loaded — no client-side estimates are substituted.</span>
+          <button type="button" className="btn btn-sm" onClick={() => void refreshBackendValidationAndCost()}>
+            Retry API
+          </button>
+        </div>
+      )}
       {importNote && <div className="conflict-banner" style={{ marginTop: 14 }}>{importNote}</div>}
       {importErr && <div className="error-banner" style={{ marginTop: 14 }}>{importErr}</div>}
 
@@ -418,34 +426,34 @@ export function CostsWorkspace() {
             {selectedCat.itemKeys.length > 0 && (
               <div>
                 <h3 className="inspector-section-title" style={{ marginBottom: 8 }}>
-                  Backend Takeoff ({activeOption.title})
+                  Authoritative Backend Takeoff ({activeOption.title})
                 </h3>
-                <div className="kv-list">
-                  {selectedCat.itemKeys.map((k) => {
-                    const be = backendLines.get(k);
-                    const fb = fallbackByKey.get(k);
-                    const label = be?.label ?? fb?.label ?? k;
-                    const qty = be?.quantity ?? fb?.quantity ?? 0;
-                    const unit = be?.unit ?? fb?.unit ?? "";
-                    const formula = be?.formula_summary ?? fb?.formula ?? "";
-                    return (
-                      <div key={k} className="kv-row">
-                        <div style={{ paddingRight: 10 }}>
-                          <div style={{ fontWeight: 600 }}>{label}</div>
-                          <div className="helper">{formula}</div>
+                {costEstimate ? (
+                  <div className="kv-list">
+                    {selectedCat.itemKeys.map((k) => {
+                      const be = backendLines.get(k);
+                      if (!be) return null;
+                      return (
+                        <div key={k} className="kv-row">
+                          <div style={{ paddingRight: 10 }}>
+                            <div style={{ fontWeight: 600 }}>{be.label}</div>
+                            <div className="helper">{be.formula_summary}</div>
+                          </div>
+                          <div style={{ textAlign: "right" }}>
+                            <div className="kv-val">{be.quantity} {be.unit}</div>
+                            <span className="helper">
+                              {be.status === "VERIFIED" && be.cost_expected !== null
+                                ? `${be.currency ?? "INR"} ${Math.round(be.cost_expected).toLocaleString("en-IN")} (${be.effective_date})`
+                                : "Rate: UNVERIFIED"}
+                            </span>
+                          </div>
                         </div>
-                        <div style={{ textAlign: "right" }}>
-                          <div className="kv-val">{qty} {unit}</div>
-                          <span className="helper">
-                            {be?.status === "VERIFIED" && be.cost_expected !== null
-                              ? `${be.currency ?? "INR"} ${Math.round(be.cost_expected).toLocaleString("en-IN")} (${be.effective_date})`
-                              : "Rate: UNVERIFIED"}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <span className="helper">Start backend API to compute exact quantities from BuildingModel.</span>
+                )}
               </div>
             )}
 
@@ -482,9 +490,11 @@ export function CostsWorkspace() {
               </div>
             </form>
 
-            <div className="helper" style={{ borderTop: "1px solid var(--line)", paddingTop: 10 }}>
-              {(costEstimate?.assumptions ?? fallbackTakeoff.assumptions).join(" ")}
-            </div>
+            {costEstimate && (
+              <div className="helper" style={{ borderTop: "1px solid var(--line)", paddingTop: 10 }}>
+                {costEstimate.assumptions.join(" ")}
+              </div>
+            )}
           </div>
         </div>
       )}

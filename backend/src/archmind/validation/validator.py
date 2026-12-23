@@ -775,6 +775,33 @@ def validate_building_model(model: BuildingModel) -> ValidationResult:
                 )
             )
 
+    # 9. Privacy access check: non-wet rooms must not depend on walking through a bathroom/toilet.
+    PRIVATE_WET_TYPES = {"bathroom", "toilet"}
+    non_bath_visited: set[str] = {EXTERIOR_NODE}
+    q_priv: deque[str] = deque([EXTERIOR_NODE])
+    while q_priv:
+        curr = q_priv.popleft()
+        if curr != EXTERIOR_NODE and room_meta.get(curr, ("", 0, ""))[2] in PRIVATE_WET_TYPES:
+            continue
+        for nxt in adjacency.get(curr, ()):
+            if nxt not in non_bath_visited:
+                non_bath_visited.add(nxt)
+                q_priv.append(nxt)
+
+    for room_id, (name, floor_idx, room_type) in room_meta.items():
+        if room_id in visited and room_type not in PRIVATE_WET_TYPES and room_id not in non_bath_visited:
+            issues.append(
+                ValidationIssue(
+                    code="ROOM_PRIVACY_ACCESS",
+                    path=f"floors[{floor_idx}].rooms",
+                    element_ids=[room_id],
+                    message=(
+                        f"Room '{room_id}' ({name}, type '{room_type}') on floor {floor_idx} "
+                        f"is only accessible through a bathroom/toilet, violating room privacy."
+                    ),
+                )
+            )
+
     return ValidationResult(is_valid=len(issues) == 0, issues=issues)
 
 

@@ -125,6 +125,8 @@ export interface RenderedViewDto {
 
 export interface RenderViewsResponse {
   adapter_name: string;
+  controlnet_configured?: boolean;
+  adapter_explanation?: string;
   all_views_aligned: boolean;
   illustrative_label: string;
   views: RenderedViewDto[];
@@ -147,24 +149,573 @@ export interface GenerateLayoutsRequestDto {
   extra_room_types?: RoomType[];
   num_layouts?: number;
   max_total_seconds?: number;
+  location_label?: string | null;
+  latitude_deg?: number | null;
+  longitude_deg?: number | null;
+  elevation_m?: number | null;
+  prevailing_wind_sector?: string | null;
+  neighbor_shadow_sides?: PlotSide[];
+  survey_reference?: string | null;
+  survey_date?: string | null;
+}
+
+export interface GeneratedLayoutDto {
+  index: number;
+  building_model: BuildingModel;
+  score: {
+    total: number;
+    adjacency: number;
+    adjacency_max: number;
+    daylight: number;
+    daylight_max: number;
+    circulation: number;
+    circulation_pct: number;
+    vastu: number | null;
+    vastu_max: number | null;
+    details: string[];
+  };
+  validation_valid: boolean;
+  solve_time_ms: number;
 }
 
 export interface SolveResponseDto {
   status: "solved" | "partial" | "infeasible";
-  layouts: Array<{
-    layout_index: number;
-    model: BuildingModel;
-    score: {
-      total: number;
-      adjacency: number;
-      daylight: number;
-      circulation: number;
-      vastu: number;
-    };
-  }>;
+  layouts: GeneratedLayoutDto[];
   conflicts: Array<{ constraint: string; message: string }>;
   explanation: string;
   elapsed_ms: number;
+}
+
+export interface GeocodeCandidateDto {
+  display_name: string;
+  latitude_deg: number;
+  longitude_deg: number;
+  place_type: string;
+}
+
+export interface GeocodeResultDto {
+  query: string;
+  display_name: string;
+  latitude_deg: number;
+  longitude_deg: number;
+  source: string;
+  candidates?: GeocodeCandidateDto[];
+}
+
+export interface NearbyBuildingDto {
+  id: string;
+  name: string | null;
+  coords: Array<[number, number]>;
+  bearing_deg: number;
+  distance_m: number;
+  side: PlotSide;
+}
+
+export interface NearbyRoadDto {
+  id: string;
+  name: string | null;
+  highway: string | null;
+  coords: Array<[number, number]>;
+  bearing_deg: number;
+  distance_m: number;
+  side: PlotSide;
+}
+
+export interface SiteContextDto {
+  latitude_deg: number;
+  longitude_deg: number;
+  radius_m: number;
+  source: string;
+  map_is_legal_boundary: boolean;
+  buildings: NearbyBuildingDto[];
+  roads: NearbyRoadDto[];
+  detected_road_side: PlotSide | null;
+  nearest_road_name: string | null;
+  nearest_road_distance_m: number | null;
+  neighbor_shadow_sides: PlotSide[];
+  summary: string;
+}
+
+export interface LiveWeatherDto {
+  latitude_deg: number;
+  longitude_deg: number;
+  elevation_m: number | null;
+  prevailing_from_deg: number | null;
+  prevailing_sector: string | null;
+  avg_wind_speed_ms: number | null;
+  temp_min_c: number | null;
+  temp_max_c: number | null;
+  sample_hours: number;
+  source: string;
+  license: string;
+  retrieved_at: string;
+  status: string;
+}
+
+export interface IntelligenceFindingDto {
+  severity: "critical" | "warning" | "info";
+  code: string;
+  title: string;
+  message: string;
+  element_ids: string[];
+  recommendation: string | null;
+}
+
+export interface DimensionReportDto {
+  key: string;
+  label: string;
+  score: number | null;
+  weight: number;
+  status: "good" | "warning" | "fail" | "unverified" | "not_applicable";
+  summary: string;
+  metrics: Record<string, unknown>;
+  findings: IntelligenceFindingDto[];
+  source_note: string;
+}
+
+export interface ArchitecturalEvaluationDto {
+  project_id: string;
+  project_name: string;
+  overall_score: number | null;
+  overall_grade: string;
+  scored_dimensions: number;
+  unverified_dimensions: number;
+  dimensions: DimensionReportDto[];
+  critical_issues: string[];
+  strengths: string[];
+  recommendations: string[];
+  assumptions: string[];
+  disclaimer: string;
+}
+
+export type KitchenLayoutDto = "l_shape" | "u_shape" | "parallel";
+export type CeilingStyleDto = "flat" | "cove_perimeter" | "tray" | "timber_baffle";
+export type WallTextureDto =
+  | "lime_plaster"
+  | "fluted_wood"
+  | "travertine"
+  | "linen"
+  | "terracotta"
+  | "oak";
+
+export interface PalettePresetDto {
+  key: string;
+  name: string;
+  description: string;
+  wall_hex: string;
+  floor_hex: string;
+  accent_hex: string;
+  wood_hex: string;
+  fabric_hex: string;
+  ceiling_hex: string;
+  wall_texture: WallTextureDto;
+  recommended_kelvin: number;
+}
+
+export interface LightFixtureDto {
+  id: string;
+  room_id: string;
+  kind: "downlight" | "pendant" | "cove_strip" | "wall_sconce";
+  position: { x: number; y: number };
+  mount_z_mm: number;
+  kelvin: number;
+  lumens: number;
+}
+
+export interface FalseCeilingSpecDto {
+  room_id: string;
+  style: CeilingStyleDto;
+  drop_mm: number;
+  finished_height_mm: number;
+  material: string;
+  cove_kelvin: number | null;
+  notes: string;
+}
+
+export interface RoomInteriorPlanDto {
+  room_id: string;
+  room_name: string;
+  floor_index: number;
+  palette_key: string;
+  wall_texture: WallTextureDto;
+  kitchen_layout: KitchenLayoutDto | null;
+  kitchen_work_triangle_note: string | null;
+  ceiling: FalseCeilingSpecDto;
+  lights: LightFixtureDto[];
+  furniture_count: number;
+}
+
+export interface InteriorDesignResponseDto {
+  model: BuildingModel;
+  palette: PalettePresetDto;
+  room_plans: RoomInteriorPlanDto[];
+  validation_valid: boolean;
+  warnings: string[];
+}
+
+export type FacadeStyleKeyDto =
+  | "modern"
+  | "traditional"
+  | "luxury"
+  | "minimalist"
+  | "indian_contemporary";
+export type ExteriorMaterialKeyDto =
+  | "limestone"
+  | "brick"
+  | "teak"
+  | "basalt"
+  | "sandstone"
+  | "lime_plaster";
+export type GateTypeDto = "sliding_slat" | "double_swing" | "timber_louvre" | "ornate_iron";
+export type LandscapePresetDto =
+  | "lush_courtyard"
+  | "tropical_minimal"
+  | "zen_gravel"
+  | "lawn_hedge";
+export type BalconyRailingDto = "glass" | "metal_picket" | "terracotta_jali" | "masonry_parapet";
+export type TerraceFeatureDto =
+  | "pergola_garden"
+  | "lounge_deck"
+  | "solar_minimal"
+  | "planter_parapet";
+export type ParkingSurfaceDto =
+  | "cobble_paver"
+  | "concrete_grid"
+  | "permeable_grass"
+  | "granite_strip";
+
+export interface FacadeMaterialPresetDto {
+  key: ExteriorMaterialKeyDto;
+  name: string;
+  description: string;
+  wall_hex: string;
+  plinth_hex: string;
+  parapet_hex: string;
+  accent_hex: string;
+  wood_hex: string;
+  roof_hex: string;
+  metal_hex: string;
+  roughness: number;
+}
+
+export interface FacadeStylePresetDto {
+  key: FacadeStyleKeyDto;
+  name: string;
+  region_note: string;
+  description: string;
+  default_material: ExteriorMaterialKeyDto;
+  default_gate: GateTypeDto;
+  default_railing: BalconyRailingDto;
+  default_terrace: TerraceFeatureDto;
+  default_landscape: LandscapePresetDto;
+  has_jali_screens: boolean;
+  has_chajja_overhangs: boolean;
+  has_timber_louvers: boolean;
+  has_pitched_eaves: boolean;
+  has_stone_banding: boolean;
+  recommended_kelvin: number;
+}
+
+export interface FacadeElementDto {
+  id: string;
+  kind:
+    | "jali_screen"
+    | "chajja_overhang"
+    | "timber_louver"
+    | "cornice_band"
+    | "pilaster"
+    | "planter_ledge";
+  side: PlotSide;
+  center_mm: { x: number; y: number };
+  width_mm: number;
+  depth_mm: number;
+  height_mm: number;
+  base_z_mm: number;
+  material_hex: string;
+  note: string;
+}
+
+export interface BoundaryWallSpecDto {
+  road_side: PlotSide;
+  height_mm: number;
+  thickness_mm: number;
+  gate_type: GateTypeDto;
+  gate_width_mm: number;
+  gate_height_mm: number;
+  gate_start_mm: { x: number; y: number };
+  gate_end_mm: { x: number; y: number };
+  pedestrian_gate_width_mm: number;
+  segments: Array<{
+    id: string;
+    side: PlotSide;
+    start_mm: { x: number; y: number };
+    end_mm: { x: number; y: number };
+    height_mm: number;
+    thickness_mm: number;
+  }>;
+  pier_positions_mm: Array<{ x: number; y: number }>;
+  wall_hex: string;
+  gate_hex: string;
+  bylaw_status: "VERIFIED" | "UNVERIFIED";
+  bylaw_note: string;
+}
+
+export interface ParkingDrivewaySpecDto {
+  surface: ParkingSurfaceDto;
+  surface_hex: string;
+  driveway_polygon_mm: Array<{ x: number; y: number }>;
+  bays: Array<{
+    id: string;
+    center_mm: { x: number; y: number };
+    width_mm: number;
+    depth_mm: number;
+    orientation: "along_x" | "along_y";
+  }>;
+  carport_canopy: boolean;
+  canopy_height_mm: number;
+  ev_conduit_note: string;
+  source_status: "VERIFIED" | "UNVERIFIED";
+  compliance_note: string;
+}
+
+export interface LandscapingSpecDto {
+  preset: LandscapePresetDto;
+  open_area_sqm: number;
+  coverage_note: string;
+  trees: Array<{
+    id: string;
+    species_hint: string;
+    position_mm: { x: number; y: number };
+    canopy_radius_mm: number;
+    height_mm: number;
+  }>;
+  zones: Array<{
+    id: string;
+    kind: "lawn" | "planter_bed" | "gravel_court" | "stepping_stone";
+    polygon_mm: Array<{ x: number; y: number }>;
+    color_hex: string;
+  }>;
+  plant_palette: string[];
+  irrigation_note: string;
+}
+
+export interface BalconyTerraceSpecDto {
+  railing_style: BalconyRailingDto;
+  railing_height_mm: number;
+  railing_hex: string;
+  terrace_style: TerraceFeatureDto;
+  has_pergola: boolean;
+  pergola_center_mm: { x: number; y: number } | null;
+  pergola_width_mm: number;
+  pergola_depth_mm: number;
+  pergola_base_z_mm: number;
+  pergola_height_mm: number;
+  planter_positions_mm: Array<{ x: number; y: number }>;
+  planter_z_mm: number;
+  waterproofing_note: string;
+}
+
+export interface ExteriorLightFixtureDto {
+  id: string;
+  kind: "bollard" | "gate_lantern" | "wall_sconce" | "uplight" | "terrace_cove";
+  position_mm: { x: number; y: number };
+  mount_z_mm: number;
+  kelvin: number;
+  lumens: number;
+  note: string;
+}
+
+export interface ExteriorDesignPlanDto {
+  project_id: string;
+  model_version: number;
+  facade_style: FacadeStylePresetDto;
+  active_material: FacadeMaterialPresetDto;
+  material_alternatives: FacadeMaterialPresetDto[];
+  facade_elements: FacadeElementDto[];
+  boundary_wall: BoundaryWallSpecDto;
+  parking_and_driveway: ParkingDrivewaySpecDto;
+  landscaping: LandscapingSpecDto;
+  balcony_and_terrace: BalconyTerraceSpecDto;
+  exterior_lights: ExteriorLightFixtureDto[];
+  render_prompt: string;
+  disclaimers: string[];
+}
+
+export interface ClauseIntentDto {
+  raw_clause: string;
+  kind: "scale_area" | "resize_linear" | "move_direction" | "lock_room" | "budget_cap" | "unsupported";
+  room_type: RoomType | null;
+  room_id: string | null;
+  floor_index: number | null;
+  percent_change: number | null;
+  target_direction: string | null;
+  budget_limit_inr: number | null;
+  summary: string;
+}
+
+export interface ConflictItemDto {
+  code: string;
+  severity: "critical" | "warning" | "info";
+  message: string;
+  resolution_hint: string | null;
+}
+
+export interface CostDeltaDto {
+  item_key: string;
+  unit: string;
+  old_qty: number;
+  new_qty: number;
+  qty_delta: number;
+  old_expected: number | null;
+  new_expected: number | null;
+  expected_delta: number | null;
+}
+
+export interface ChangeDiffDto {
+  geometry_changes: string[];
+  rule_changes: Array<{ rule_id: string; old_status: string; new_status: string; message: string }>;
+  cost_changes: CostDeltaDto[];
+  total_low_delta: number | null;
+  total_expected_delta: number | null;
+  total_high_delta: number | null;
+}
+
+export interface EditProposalResponseDto {
+  proposal_id: string;
+  status: "ready" | "ready_with_conflicts" | "blocked" | "ambiguous" | "unsupported";
+  original_message: string;
+  parsed_clauses: ClauseIntentDto[];
+  locked_room_ids: string[];
+  staircase_locked: boolean;
+  preserved_locked_rooms: string[];
+  conflicts: ConflictItemDto[];
+  geometry_changes: string[];
+  rule_changes: Array<{ rule_id: string; old_status: string; new_status: string; message: string }>;
+  cost_before: CostEstimateDto | null;
+  cost_after: CostEstimateDto | null;
+  cost_diff: ChangeDiffDto | null;
+  budget_limit_inr: number | null;
+  budget_status: "within_budget" | "exceeds_budget" | "unverified" | "not_set";
+  budget_delta_inr: number | null;
+  proposed_model: BuildingModel | null;
+  can_accept: boolean;
+  summary: string;
+}
+
+export function isConversationalProposalPrompt(text: string): boolean {
+  const low = text.toLowerCase();
+  return (
+    low.includes(",") ||
+    low.includes("%") ||
+    low.includes("unchanged") ||
+    low.includes("lock ") ||
+    low.includes("keep ") ||
+    low.includes("budget") ||
+    low.includes("lakh") ||
+    low.includes("crore") ||
+    low.includes("₹") ||
+    /\b(southeast|northeast|southwest|northwest|south-east|north-east|south-west|north-west)\b/.test(low) ||
+    /\b(move|shift|relocate)\b.*\b(north|south|east|west)\b/.test(low)
+  );
+}
+
+export type DevelopmentTypeDto = "housing_society" | "commercial_complex" | "mixed_use";
+
+export interface SiteDevPointDto {
+  x: number;
+  y: number;
+}
+
+export interface SiteBuildingDto {
+  id: string;
+  name: string;
+  kind: "apartment_block" | "commercial_block" | "mixed_use_block" | "amenity_clubhouse" | "utility_block";
+  footprint_mm: SiteDevPointDto[];
+  total_floors: number;
+  stilt_or_podium_floors: number;
+  floor_to_floor_height_mm: number;
+  footprint_area_sqm: number;
+  total_bua_sqm: number;
+  height_mm: number;
+  unit_mix: Array<{ label: string; units_per_floor: number; approx_area_sqm: number; occupants_per_unit: number }>;
+  total_units: number;
+  estimated_occupants: number;
+  vertical_core: {
+    id: string;
+    footprint_mm: SiteDevPointDto[];
+    lift_count: number;
+    lift_capacity_persons: number;
+    fire_lift_included: boolean;
+    stair_count: number;
+    stair_width_mm: number;
+    stair_enclosure: string;
+    accessibility_note: string;
+    bylaw_status: "VERIFIED" | "UNVERIFIED";
+  };
+}
+
+export interface SiteDevelopmentModelDto {
+  schema_version: string;
+  unit: "mm";
+  site_id: string;
+  name: string;
+  development_type: DevelopmentTypeDto;
+  width_mm: number;
+  depth_mm: number;
+  road_side: PlotSide;
+  north_direction_deg: number;
+  buildings: SiteBuildingDto[];
+  roads: Array<{ id: string; name: string; kind: string; centerline_mm: SiteDevPointDto[]; width_mm: number; footpath_width_mm: number }>;
+  emergency_access: {
+    id: string;
+    loop_points_mm: SiteDevPointDto[];
+    min_width_mm: number;
+    turning_radius_mm: number;
+    hydrant_positions_mm: SiteDevPointDto[];
+    assembly_point_mm: SiteDevPointDto;
+    bylaw_status: "VERIFIED" | "UNVERIFIED";
+    bylaw_note: string;
+  };
+  open_spaces: Array<{ id: string; name: string; kind: string; polygon_mm: SiteDevPointDto[]; area_sqm: number; tree_positions_mm: SiteDevPointDto[] }>;
+  parking_zones: Array<{ id: string; name: string; kind: string; polygon_mm: SiteDevPointDto[]; levels: number; estimated_car_bays: number; accessible_bays: number; ev_ready_bays: number }>;
+  amenities: Array<{ id: string; name: string; kind: string; position_mm: SiteDevPointDto; area_sqm: number; note: string }>;
+  utilities: {
+    nodes: Array<{ id: string; network: "water_supply" | "stormwater_drainage" | "sewerage"; role: string; position_mm: SiteDevPointDto; capacity_kl: number | null; label: string }>;
+    pipes: Array<{ id: string; network: "water_supply" | "stormwater_drainage" | "sewerage"; from_node_id: string; to_node_id: string; points_mm: SiteDevPointDto[]; diameter_mm: number; invert_slope_note: string }>;
+    estimated_water_demand_kld: number;
+    estimated_sewage_load_kld: number;
+    ugt_storage_kl: number;
+    rwh_pits_count: number;
+    assumption_note: string;
+    bylaw_status: "VERIFIED" | "UNVERIFIED";
+  };
+  bylaw_status: "VERIFIED" | "UNVERIFIED";
+}
+
+export interface SiteMetricsSummaryDto {
+  site_area_sqm: number;
+  total_footprint_sqm: number;
+  ground_coverage_pct: number;
+  total_bua_sqm: number;
+  far_fsi: number;
+  open_space_sqm: number;
+  open_space_pct: number;
+  total_units: number;
+  total_estimated_occupants: number;
+  total_parking_bays: number;
+  total_lifts: number;
+  total_shared_stairs: number;
+  max_building_height_m: number;
+  water_demand_kld: number;
+  sewage_load_kld: number;
+  is_valid: boolean;
+  issues: Array<{ code: string; severity: "critical" | "warning" | "info"; message: string; element_ids: string[] }>;
+  disclaimers: string[];
+}
+
+export interface SiteDevResponseDto {
+  model: SiteDevelopmentModelDto;
+  metrics: SiteMetricsSummaryDto;
 }
 
 export interface SavedProjectSummary {
@@ -187,8 +738,16 @@ export async function downloadBlobFromPost(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`Export failed (${res.status}): ${text.slice(0, 180)}`);
+    const raw = await res.text();
+    let msg = raw.slice(0, 220);
+    try {
+      const parsed = JSON.parse(raw) as { detail?: string | { message?: string } };
+      if (typeof parsed.detail === "string") msg = parsed.detail;
+      else if (parsed.detail?.message) msg = parsed.detail.message;
+    } catch {
+      /* keep raw slice */
+    }
+    throw new Error(`Export blocked (${res.status}): ${msg}`);
   }
   const blob = await res.blob();
   const disp = res.headers.get("content-disposition") ?? "";

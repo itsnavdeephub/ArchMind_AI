@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS projects (
     retain_photos INTEGER NOT NULL DEFAULT 1,
     latitude_deg REAL,
     longitude_deg REAL,
+    brief_json TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
@@ -111,6 +112,10 @@ class PlatformDB:
         self._conn.execute("PRAGMA foreign_keys = ON;")
         self._conn.execute("PRAGMA journal_mode = WAL;")
         self._conn.executescript(SCHEMA_SQL)
+        # Safe in-place migration for existing SQLite databases created before brief_json existed.
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
+        if "brief_json" not in cols:
+            self._conn.execute("ALTER TABLE projects ADD COLUMN brief_json TEXT")
         self._conn.commit()
 
     def close(self) -> None:
@@ -175,6 +180,7 @@ class PlatformDB:
         longitude_deg: float | None = None,
         share_location_exact: bool = False,
         retain_photos: bool = True,
+        brief_dict: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         pid = uuid4().hex[:12]
         now = utc_now_iso()
@@ -185,8 +191,8 @@ class PlatformDB:
                 INSERT INTO projects (
                     id, owner_id, name, review_status, share_location_exact,
                     share_photos_public, retain_photos, latitude_deg, longitude_deg,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, 'draft', ?, 0, ?, ?, ?, ?, ?)
+                    brief_json, created_at, updated_at
+                ) VALUES (?, ?, ?, 'draft', ?, 0, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     pid,
@@ -196,6 +202,7 @@ class PlatformDB:
                     1 if retain_photos else 0,
                     latitude_deg,
                     longitude_deg,
+                    json.dumps(brief_dict) if brief_dict is not None else None,
                     now,
                     now,
                 ),
@@ -296,12 +303,31 @@ class PlatformDB:
                     now,
                 ),
             )
+            # Any new geometry revision invalidates prior architect review/approval!
             self._conn.execute(
-                "UPDATE projects SET updated_at = ? WHERE id = ?",
+                """
+                UPDATE projects
+                SET review_status = 'draft',
+                    review_note = NULL,
+                    reviewer_email = NULL,
+                    reviewed_at = NULL,
+                    updated_at = ?
+                WHERE id = ?
+                """,
                 (now, project_id),
             )
             self._conn.commit()
         return self.get_version(project_id, next_v)  # type: ignore[return-value]
+
+    def update_brief(self, project_id: str, brief_dict: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE projects SET brief_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(brief_dict), now, project_id),
+            )
+            self._conn.commit()
+        return self.get_project(project_id)  # type: ignore[return-value]
 
     def list_versions(self, project_id: str) -> list[dict[str, Any]]:
         with self._lock:
@@ -482,6 +508,7 @@ class PlatformDB:
             },
             "latitude_deg": disp_lat,
             "longitude_deg": disp_lon,
+            "brief": json.loads(row["brief_json"]) if row["brief_json"] else None,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }

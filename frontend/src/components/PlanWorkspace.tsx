@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { API_BASE, isConversationalProposalPrompt, type ArchitecturalEvaluationDto } from "../lib/studioApi";
 import {
   mm2ToM2,
   mmToM,
@@ -16,6 +17,7 @@ import {
 import { buildBuildingScene, modelToThree } from "../three/sceneBuilder";
 import type { BuildingModel, Floor, Point2D, Room } from "../types/building";
 import { AskArchMindCard } from "./AskArchMindCard";
+import { IntelligenceModal } from "./IntelligenceModal";
 import {
   ChevronRightIcon,
   CursorIcon,
@@ -139,9 +141,11 @@ export function PlanWorkspace() {
     state,
     activeOption,
     activeModel,
+    availableOptions,
     validationData,
     selectOption,
     applyEditCommand,
+    proposeConversationalEdit,
     exportArtifact,
   } = useStudio();
   const model = activeModel;
@@ -153,6 +157,10 @@ export function PlanWorkspace() {
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
+  const [showIntelModal, setShowIntelModal] = useState(false);
+  const [intelReport, setIntelReport] = useState<ArchitecturalEvaluationDto | null>(null);
+  const [intelBusy, setIntelBusy] = useState(false);
+  const [intelError, setIntelError] = useState<string | null>(null);
   const [measurePts, setMeasurePts] = useState<Point2D[]>([]);
   const [editBusy, setEditBusy] = useState(false);
   const [editReply, setEditReply] = useState<string | null>(null);
@@ -186,12 +194,41 @@ export function PlanWorkspace() {
     [floorWalls],
   );
 
+  const runIntelligenceEval = async () => {
+    setIntelError(null);
+    setIntelBusy(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/studio/evaluate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          latitude_deg: Number.parseFloat(state.lat) || 30.901,
+          longitude_deg: Number.parseFloat(state.lon) || 75.8573,
+          timezone_offset_hours: Number.parseFloat(state.tzOffset) || 5.5,
+          budget_limit: state.budgetCapInr ?? undefined,
+        }),
+      });
+      if (!res.ok) throw new Error(`Evaluation failed (${res.status})`);
+      setIntelReport((await res.json()) as ArchitecturalEvaluationDto);
+    } catch (err) {
+      setIntelError(err instanceof Error ? err.message : "Could not reach /api/studio/evaluate.");
+    } finally {
+      setIntelBusy(false);
+    }
+  };
+
   const runEdit = async (text: string) => {
     setEditBusy(true);
     setEditReply(null);
     try {
-      const outcome = await applyEditCommand(text);
-      setEditReply(`[${outcome.status}] ${outcome.message}`);
+      if (isConversationalProposalPrompt(text)) {
+        const prop = await proposeConversationalEdit(text);
+        setEditReply(`[preview · ${prop.status}] ${prop.summary}`);
+      } else {
+        const outcome = await applyEditCommand(text);
+        setEditReply(`[${outcome.status}] ${outcome.message}`);
+      }
     } catch (err) {
       setEditReply(err instanceof Error ? err.message : "Could not reach edit API.");
     } finally {
@@ -202,10 +239,15 @@ export function PlanWorkspace() {
   const handleSvgMeasureClick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (activeTool !== "measure") return;
     const svg = e.currentTarget;
-    const rect = svg.getBoundingClientRect();
-    const xMm = Math.round(-padMm + ((e.clientX - rect.left) / rect.width) * vbW);
-    const ySvg = -padMm + ((e.clientY - rect.top) / rect.height) * vbH;
-    const yMm = Math.round(model.plot.depth_mm - ySvg);
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return;
+    // Exact inverse SVG screen CTM accounts for preserveAspectRatio letterboxing (Bug 2 fix)!
+    const pt = svg.createSVGPoint();
+    pt.x = e.clientX;
+    pt.y = e.clientY;
+    const local = pt.matrixTransform(ctm.inverse());
+    const xMm = Math.round(local.x);
+    const yMm = Math.round(model.plot.depth_mm - local.y);
     setMeasurePts((prev) => (prev.length >= 2 ? [{ x: xMm, y: yMm }] : [...prev, { x: xMm, y: yMm }]));
   };
 
@@ -264,16 +306,21 @@ export function PlanWorkspace() {
       <div className="inspector-section">
         <h3 className="inspector-section-title">Layout options</h3>
         <div className="segmented-abc" role="group" aria-label="Layout options">
-          {(["A", "B", "C"] as OptionKey[]).map((opt) => (
-            <button
-              key={opt}
-              type="button"
-              className={state.optionKey === opt ? "active" : ""}
-              onClick={() => selectOption(opt)}
-            >
-              {opt}
-            </button>
-          ))}
+          {(["A", "B", "C"] as OptionKey[]).map((opt) => {
+            const enabled = availableOptions.includes(opt);
+            return (
+              <button
+                key={opt}
+                type="button"
+                disabled={!enabled}
+                className={state.optionKey === opt ? "active" : ""}
+                onClick={() => selectOption(opt)}
+                title={enabled ? `Option ${opt}` : `Not generated`}
+              >
+                {opt}
+              </button>
+            );
+          })}
         </div>
         <span className="helper">{activeOption.subtitle}</span>
       </div>
@@ -332,6 +379,19 @@ export function PlanWorkspace() {
         reply={editReply}
         onSubmit={runEdit}
       />
+
+      <button
+        type="button"
+        className="btn btn-sm"
+        onClick={() => {
+          setShowIntelModal(true);
+          void runIntelligenceEval();
+        }}
+      >
+        {intelReport?.overall_score !== null && intelReport?.overall_score !== undefined
+          ? `Livability score: ${intelReport.overall_score}/100 (Grade ${intelReport.overall_grade})`
+          : "Run 11-point design score"}
+      </button>
 
       <Link href="/viewer?tab=exterior" className="btn btn-primary btn-block">
         View exterior →
@@ -690,7 +750,7 @@ export function PlanWorkspace() {
               alignContent: "start",
             }}
           >
-            {STUDIO_OPTIONS.map((opt) => {
+            {STUDIO_OPTIONS.filter((opt) => availableOptions.includes(opt.option)).map((opt) => {
               const targetModel = state.modelsByOption?.[opt.option] ?? opt.model;
               const area = targetModel.floors.reduce(
                 (acc, f) =>
@@ -808,6 +868,16 @@ export function PlanWorkspace() {
         )}
       </div>
 
+      {showIntelModal && (
+        <IntelligenceModal
+          report={intelReport}
+          busy={intelBusy}
+          error={intelError}
+          onClose={() => setShowIntelModal(false)}
+          onRerun={() => void runIntelligenceEval()}
+        />
+      )}
+
       {/* Live Validation & YAML Bylaw Rules Modal */}
       {showRulesModal && (
         <div className="modal-backdrop" onClick={() => setShowRulesModal(false)}>
@@ -820,10 +890,10 @@ export function PlanWorkspace() {
                 </h2>
               </div>
               <div style={{ display: "flex", gap: 6 }}>
-                <button type="button" className="btn btn-sm" onClick={() => void exportArtifact("dxf")}>
+                <button type="button" className="btn btn-sm" onClick={() => void exportArtifact("dxf").catch((err) => setEditReply(err instanceof Error ? err.message : "Export blocked"))}>
                   Export DXF
                 </button>
-                <button type="button" className="btn btn-sm" onClick={() => void exportArtifact("pdf")}>
+                <button type="button" className="btn btn-sm" onClick={() => void exportArtifact("pdf").catch((err) => setEditReply(err instanceof Error ? err.message : "Export blocked"))}>
                   Export PDF
                 </button>
                 <button type="button" className="btn btn-sm" onClick={() => setShowRulesModal(false)}>

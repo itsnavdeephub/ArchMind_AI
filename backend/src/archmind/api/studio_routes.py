@@ -4,23 +4,51 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
+from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import Field
 
 from archmind.cost import CostEstimate, estimate_cost
-from archmind.edits import EditSession
+from archmind.edits import (
+    AcceptProposalRequest,
+    EditProposalRequest,
+    EditProposalResponse,
+    EditSession,
+    accept_edit_proposal,
+    propose_conversational_edit,
+)
 from archmind.export import export_building_dxf, export_building_pdf, render_floor_svg
 from archmind.export.report_pdf import build_full_report_pdf
+from archmind.exterior import (
+    EXTERIOR_MATERIALS,
+    FACADE_STYLES,
+    ExteriorDesignPlan,
+    ExteriorDesignRequest,
+    design_exterior,
+)
+from archmind.intelligence import ArchitecturalEvaluationReport, evaluate_architecture
+from archmind.interior import InteriorDesignRequest, InteriorDesignResponse, PALETTES, design_interior
 from archmind.models import BuildingModel, Plot, Project, Requirements
 from archmind.models.building import RoomRequirement, Setbacks, SourceRef
 from archmind.models.common import PlotSide, RoomType, StrictBaseModel, VastuPreference, VerificationStatus
 from archmind.render import ILLUSTRATIVE_LABEL, render_five_stylized_views
 from archmind.rules import evaluate_bylaws, load_bylaws_yaml
+from archmind.site import load_wind_json
+from archmind.site_dev import (
+    SiteDevGenerateRequest,
+    SiteDevelopmentModel,
+    SiteDevResponse,
+    SiteMetricsSummary,
+    generate_site_development,
+    validate_site_development,
+)
 from archmind.solver import SolverConfig, generate_layouts
 from archmind.validation import validate_building_model
 
@@ -32,6 +60,7 @@ DEFAULT_BYLAWS_YAML = Path(
 DEFAULT_RATES_CSV = Path(
     os.environ.get("ARCHMIND_RATES_PATH", str(REPO_ROOT / "data" / "costs" / "rates_template_unverified.csv"))
 )
+DEFAULT_WIND_FILE = REPO_ROOT / "data" / "weather" / "wind_template_unverified.json"
 
 STUDIO_FIXTURE_CATALOG = [
     ("A", "courtyard", "Courtyard House", "courtyard_l_shape", "courtyard_l_shape_two_floor.json"),
@@ -67,9 +96,21 @@ class CostCsvTextRequest(StrictBaseModel):
     rates_csv_text: str | None = None
 
 
+class EvaluateRequest(StrictBaseModel):
+    model: BuildingModel
+    latitude_deg: float = Field(default=30.901, ge=-90.0, le=90.0)
+    longitude_deg: float = Field(default=75.8573, ge=-180.0, le=180.0)
+    timezone_offset_hours: float = Field(default=5.5, ge=-12.0, le=14.0)
+    budget_limit: float | None = Field(default=None, gt=0.0)
+    rates_csv_text: str | None = None
+
+
 class RenderViewsRequest(StrictBaseModel):
     model: BuildingModel
-    style: str = "warm modern"
+    style: str = "indian contemporary"
+    material_key: str | None = None
+    lighting_mode: str = "golden"
+    custom_prompt: str | None = Field(default=None, max_length=1200)
     width_px: int = Field(default=512, ge=160, le=960)
     height_px: int = Field(default=320, ge=120, le=640)
     include_roof: bool = True
@@ -92,6 +133,15 @@ class GenerateLayoutsRequest(StrictBaseModel):
     extra_room_types: list[RoomType] = Field(default_factory=list)
     num_layouts: int = Field(default=3, ge=1, le=3)
     max_total_seconds: float = Field(default=25.0, ge=2.0, le=60.0)
+    # Optional real-world location intelligence context
+    location_label: str | None = None
+    latitude_deg: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude_deg: float | None = Field(default=None, ge=-180.0, le=180.0)
+    elevation_m: float | None = None
+    prevailing_wind_sector: str | None = None
+    neighbor_shadow_sides: list[PlotSide] = Field(default_factory=list)
+    survey_reference: str | None = None
+    survey_date: str | None = None
 
 
 def _array_to_png_data_url(path_str: str) -> str:
@@ -105,6 +155,36 @@ def _safe_temp_csv(csv_bytes: bytes) -> Path:
     path = Path(tmp_path)
     path.write_bytes(csv_bytes)
     return path
+
+
+def _ascii_project_id(display_name: str) -> str:
+    """Derive a guaranteed-valid ASCII internal Identifier from any Unicode name (e.g. Punjabi)."""
+    ascii_part = re.sub(r"[^A-Za-z0-9_-]+", "_", display_name.encode("ascii", "ignore").decode("ascii"))
+    ascii_part = ascii_part.strip("_-").lower()
+    if ascii_part and ascii_part[0].isalnum():
+        return ascii_part[:48]
+    return f"project_{uuid4().hex[:8]}"
+
+
+def _content_disposition(filename: str) -> str:
+    """Build HTTP Content-Disposition header safe for non-ASCII / Unicode names (RFC 5987)."""
+    ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename.encode("ascii", "ignore").decode("ascii")).strip("._-") or "export"
+    if "." in filename and "." not in ascii_name:
+        ascii_name += "." + filename.rsplit(".", 1)[-1]
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
+
+
+def _require_valid_model_for_export(model: BuildingModel) -> None:
+    """Enforce exact geometry, bounds, reachability, and privacy validation before final export."""
+    res = validate_building_model(model)
+    if not res.is_valid:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": f"Cannot export invalid design ({len(res.issues)} validation issue(s)). Fix issues first.",
+                "issues": [i.model_dump(mode="json") for i in res.issues],
+            },
+        )
 
 
 def create_studio_router(
@@ -133,6 +213,69 @@ def create_studio_router(
             "bylaws_file": bylaws_yaml.name,
             "rates_file": rates_csv.name,
         }
+
+    @router.get("/interior/palettes")
+    def list_interior_palettes() -> dict[str, object]:
+        return {"palettes": [p.model_dump(mode="json") for p in PALETTES]}
+
+    @router.post("/interior/design", response_model=InteriorDesignResponse)
+    def run_interior_design(req: InteriorDesignRequest) -> InteriorDesignResponse:
+        return design_interior(req)
+
+    @router.get("/exterior/styles")
+    def list_exterior_styles() -> dict[str, object]:
+        return {
+            "styles": [s.model_dump(mode="json") for s in FACADE_STYLES],
+            "materials": [m.model_dump(mode="json") for m in EXTERIOR_MATERIALS],
+            "controlnet_configured": bool(
+                os.environ.get("ARCHMIND_IMAGE_API_URL") and os.environ.get("ARCHMIND_IMAGE_API_KEY")
+            ),
+        }
+
+    @router.post("/exterior/design", response_model=ExteriorDesignPlan)
+    def run_exterior_design(req: ExteriorDesignRequest) -> ExteriorDesignPlan:
+        try:
+            return design_exterior(req)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Exterior design failed: {exc}") from exc
+
+    @router.post("/site-dev/generate", response_model=SiteDevResponse)
+    def generate_site_masterplan(req: SiteDevGenerateRequest) -> SiteDevResponse:
+        return generate_site_development(req)
+
+    @router.post("/site-dev/validate", response_model=SiteMetricsSummary)
+    def validate_site_masterplan(model: SiteDevelopmentModel) -> SiteMetricsSummary:
+        return validate_site_development(model)
+
+    @router.post("/evaluate", response_model=ArchitecturalEvaluationReport)
+    def evaluate_design(req: EvaluateRequest) -> ArchitecturalEvaluationReport:
+        ruleset = load_bylaws_yaml(bylaws_yaml)
+        wind = load_wind_json(DEFAULT_WIND_FILE)
+        if req.rates_csv_text and req.rates_csv_text.strip():
+            tmp = _safe_temp_csv(req.rates_csv_text.encode("utf-8"))
+            try:
+                return evaluate_architecture(
+                    model=req.model,
+                    ruleset=ruleset,
+                    rates_csv_path=tmp,
+                    wind=wind,
+                    latitude_deg=req.latitude_deg,
+                    longitude_deg=req.longitude_deg,
+                    timezone_offset_hours=req.timezone_offset_hours,
+                    budget_limit_override=req.budget_limit,
+                )
+            finally:
+                tmp.unlink(missing_ok=True)
+        return evaluate_architecture(
+            model=req.model,
+            ruleset=ruleset,
+            rates_csv_path=rates_csv,
+            wind=wind,
+            latitude_deg=req.latitude_deg,
+            longitude_deg=req.longitude_deg,
+            timezone_offset_hours=req.timezone_offset_hours,
+            budget_limit_override=req.budget_limit,
+        )
 
     @router.post("/validate")
     def validate_and_check_rules(req: ModelRequest) -> dict[str, object]:
@@ -196,8 +339,33 @@ def create_studio_router(
             "model": session.model.model_dump(mode="json"),
         }
 
+    @router.post("/edit/propose", response_model=EditProposalResponse)
+    def propose_studio_edit(req: EditProposalRequest) -> EditProposalResponse:
+        ruleset = load_bylaws_yaml(bylaws_yaml)
+        if req.rates_csv_text and req.rates_csv_text.strip():
+            tmp = _safe_temp_csv(req.rates_csv_text.encode("utf-8"))
+            try:
+                return propose_conversational_edit(req, ruleset=ruleset, rates_csv_path=tmp)
+            finally:
+                tmp.unlink(missing_ok=True)
+        return propose_conversational_edit(req, ruleset=ruleset, rates_csv_path=rates_csv)
+
+    @router.post("/edit/accept")
+    def accept_studio_edit(req: AcceptProposalRequest) -> dict[str, object]:
+        try:
+            updated = accept_edit_proposal(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        cost = estimate_cost(updated, rates_csv)
+        return {
+            "model": updated.model_dump(mode="json"),
+            "cost": cost.model_dump(mode="json"),
+            "version": max(v.version for v in updated.versions),
+        }
+
     @router.post("/export/svg")
     def export_svg(req: ExportSvgRequest) -> Response:
+        _require_valid_model_for_export(req.model)
         try:
             svg_text = render_floor_svg(
                 req.model,
@@ -210,12 +378,13 @@ def create_studio_router(
             content=svg_text.encode("utf-8"),
             media_type="image/svg+xml; charset=utf-8",
             headers={
-                "Content-Disposition": f'attachment; filename="{req.model.project.id}_f{req.floor_index}.svg"',
+                "Content-Disposition": _content_disposition(f"{req.model.project.id}_f{req.floor_index}.svg"),
             },
         )
 
     @router.post("/export/pdf")
     def export_pdf(req: ModelRequest) -> Response:
+        _require_valid_model_for_export(req.model)
         try:
             pdf_bytes = export_building_pdf(req.model)
         except Exception as exc:
@@ -224,12 +393,13 @@ def create_studio_router(
             content=pdf_bytes,
             media_type="application/pdf",
             headers={
-                "Content-Disposition": f'attachment; filename="{req.model.project.id}_plans.pdf"',
+                "Content-Disposition": _content_disposition(f"{req.model.project.id}_plans.pdf"),
             },
         )
 
     @router.post("/export/dxf")
     def export_dxf(req: ModelRequest) -> Response:
+        _require_valid_model_for_export(req.model)
         try:
             dxf_bytes = export_building_dxf(req.model)
         except Exception as exc:
@@ -238,12 +408,13 @@ def create_studio_router(
             content=dxf_bytes,
             media_type="application/dxf",
             headers={
-                "Content-Disposition": f'attachment; filename="{req.model.project.id}.dxf"',
+                "Content-Disposition": _content_disposition(f"{req.model.project.id}.dxf"),
             },
         )
 
     @router.post("/export/report.pdf")
     def export_full_report(req: ExportReportRequest) -> Response:
+        _require_valid_model_for_export(req.model)
         ruleset = load_bylaws_yaml(bylaws_yaml)
         rr = evaluate_bylaws(req.model, ruleset)
         ce = estimate_cost(req.model, rates_csv)
@@ -261,12 +432,15 @@ def create_studio_router(
             content=pdf_bytes,
             media_type="application/pdf",
             headers={
-                "Content-Disposition": f'attachment; filename="{req.model.project.id}_report.pdf"',
+                "Content-Disposition": _content_disposition(f"{req.model.project.id}_report.pdf"),
             },
         )
 
     @router.post("/render-views")
     def render_views(req: RenderViewsRequest) -> dict[str, object]:
+        controlnet_configured = bool(
+            os.environ.get("ARCHMIND_IMAGE_API_URL") and os.environ.get("ARCHMIND_IMAGE_API_KEY")
+        )
         with tempfile.TemporaryDirectory(prefix="archmind_render_") as tmpdir:
             batch = render_five_stylized_views(
                 model=req.model,
@@ -275,6 +449,9 @@ def create_studio_router(
                 width_px=req.width_px,
                 height_px=req.height_px,
                 include_roof=req.include_roof,
+                material_key=req.material_key,
+                lighting_mode=req.lighting_mode,
+                custom_prompt=req.custom_prompt,
             )
             views = []
             for v in batch.views:
@@ -293,6 +470,12 @@ def create_studio_router(
                 )
             return {
                 "adapter_name": batch.adapter_mode,
+                "controlnet_configured": controlnet_configured,
+                "adapter_explanation": (
+                    "Rendered via external ControlNet image model conditioned on exact depth & edge maps."
+                    if controlnet_configured
+                    else "Offline geometry-locked preview (no external AI image endpoint configured). Set ARCHMIND_IMAGE_API_URL and ARCHMIND_IMAGE_API_KEY to enable photorealistic ControlNet rendering."
+                ),
                 "all_views_aligned": batch.all_views_locked,
                 "illustrative_label": ILLUSTRATIVE_LABEL,
                 "views": views,
@@ -301,9 +484,8 @@ def create_studio_router(
     @router.post("/generate-layouts")
     def solve_layouts(req: GenerateLayoutsRequest) -> dict[str, object]:
         now = datetime.now(timezone.utc)
-        slug = "".join(c if c.isalnum() else "_" for c in req.project_name.lower()).strip("_") or "concept_house"
         project = Project(
-            id=slug[:48],
+            id=_ascii_project_id(req.project_name),
             name=req.project_name.strip() or "Concept House",
             created_at=now,
             updated_at=now,
@@ -332,6 +514,23 @@ def create_studio_router(
             if rt not in (RoomType.BEDROOM, RoomType.MASTER_BEDROOM, RoomType.BATHROOM, RoomType.TOILET):
                 room_program.append(RoomRequirement(room_type=rt, count=1))
 
+        orientation_notes: list[str] = []
+        if req.location_label:
+            orientation_notes.append(f"Site: {req.location_label}")
+        if req.latitude_deg is not None and req.longitude_deg is not None:
+            orientation_notes.append(f"Coords: {req.latitude_deg:.5f}, {req.longitude_deg:.5f}")
+        if req.elevation_m is not None:
+            orientation_notes.append(f"Elevation: {req.elevation_m:.1f} m")
+        orientation_notes.append(f"Road frontage: {req.road_side.value.upper()}")
+        if req.prevailing_wind_sector:
+            orientation_notes.append(f"Prevailing wind from {req.prevailing_wind_sector} — align openings for cross-ventilation.")
+        if req.neighbor_shadow_sides:
+            orientation_notes.append(
+                f"Neighboring buildings on {', '.join(s.value.upper() for s in req.neighbor_shadow_sides)} — prioritize daylight on open facades."
+            )
+        if req.survey_reference:
+            orientation_notes.append(f"Survey ref: {req.survey_reference}" + (f" ({req.survey_date})" if req.survey_date else ""))
+
         requirements = Requirements(
             family_size=req.family_size,
             max_floors=req.max_floors,
@@ -341,6 +540,7 @@ def create_studio_router(
             accessible_ground_floor=req.accessible_ground_floor,
             architectural_style=req.style,
             vastu_preference=req.vastu_preference,
+            orientation_notes=orientation_notes,
             room_program=room_program,
         )
         ruleset = load_bylaws_yaml(bylaws_yaml)
@@ -356,6 +556,8 @@ def create_studio_router(
             ruleset=ruleset,
             config=cfg,
         )
-        return resp.model_dump(mode="json")
+        out = resp.model_dump(mode="json")
+        out["location_notes"] = orientation_notes
+        return out
 
     return router

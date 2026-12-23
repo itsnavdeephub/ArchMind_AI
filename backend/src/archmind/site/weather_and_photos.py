@@ -42,12 +42,36 @@ def load_wind_json(path: str | Path) -> WindRecord:
 
 
 class SitePhotoStore:
-    """Safe local disk store for validated site photos (no path traversal, magic-byte check)."""
+    """Safe local disk store for validated site photos (no path traversal, magic-byte check, persistent index)."""
 
     def __init__(self, upload_dir: str | Path) -> None:
         self.upload_dir = Path(upload_dir)
         self.upload_dir.mkdir(parents=True, exist_ok=True)
+        self._index_path = self.upload_dir / "index.json"
         self._meta: dict[str, tuple[SitePhoto, Path]] = {}
+        self._load_index()
+
+    def _load_index(self) -> None:
+        if not self._index_path.exists():
+            return
+        try:
+            raw = json.loads(self._index_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, list):
+                return
+            for entry in raw:
+                rec = SitePhoto.model_validate(entry["meta"])
+                path = Path(entry["path"])
+                if path.exists():
+                    self._meta[rec.id] = (rec, path)
+        except Exception:
+            self._meta = {}
+
+    def _save_index(self) -> None:
+        payload = [
+            {"meta": rec.model_dump(mode="json"), "path": str(path)}
+            for rec, path in self._meta.values()
+        ]
+        self._index_path.write_text(json.dumps(payload), encoding="utf-8")
 
     def save_photo(
         self,
@@ -86,6 +110,7 @@ class SitePhotoStore:
             uploaded_at=datetime.now(timezone.utc),
         )
         self._meta[photo_id] = (record, target)
+        self._save_index()
         return record
 
     def list_photos(self) -> list[SitePhoto]:
@@ -93,3 +118,12 @@ class SitePhotoStore:
 
     def get_photo(self, photo_id: str) -> tuple[SitePhoto, Path] | None:
         return self._meta.get(photo_id)
+
+    def delete_photo(self, photo_id: str) -> bool:
+        hit = self._meta.pop(photo_id, None)
+        if hit is None:
+            return False
+        _, path = hit
+        path.unlink(missing_ok=True)
+        self._save_index()
+        return True

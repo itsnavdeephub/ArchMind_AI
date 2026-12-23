@@ -828,7 +828,9 @@ def _build_cp_model(
             for par in specs:
                 if par.id == child.id:
                     continue
-                # Avoid forcing a bathroom-to-kitchen direct door!
+                # Bathrooms and toilets are terminal private rooms — never route access through them!
+                if par.room_type in (RoomType.BATHROOM, RoomType.TOILET):
+                    continue
                 if {par.room_type, child.room_type} == {RoomType.BATHROOM, RoomType.KITCHEN}:
                     continue
                 pv = m.NewBoolVar(f"f{f_idx}_par_{par.id}_{child.id}")
@@ -1096,6 +1098,7 @@ def generate_layouts(
             requirements=requirements,
             enable_vastu=enable_vastu,
             min_door_wall_mm=cfg.min_door_wall_mm,
+            door_edges_by_floor=door_edges_by_floor,
         )
         rule_report = evaluate_bylaws(model, ruleset) if ruleset is not None else None
 

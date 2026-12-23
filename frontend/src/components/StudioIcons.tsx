@@ -336,6 +336,14 @@ export const CoffeeTableIcon = ({ size = 17, ...p }: IconProps) => (
   </svg>
 );
 
+export const CampusIcon = ({ size = 20, ...p }: IconProps) => (
+  <svg {...base(size, p)}>
+    <rect x="3" y="8" width="7" height="13" rx="1" />
+    <rect x="14" y="3" width="7" height="18" rx="1" />
+    <path d="M6 12h1M6 16h1M17 7h1M17 11h1M17 15h1" />
+  </svg>
+);
+
 export function roomIconFor(roomType: string) {
   switch (roomType) {
     case "living":
