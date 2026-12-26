@@ -12,7 +12,7 @@ from archmind.models.building import Plot, Project, Requirements
 from archmind.models.common import PlotSide, RoomType
 from archmind.rules.engine import OPPOSITE_SIDE, evaluate_bylaws
 from archmind.rules.loader import AREA_UNITS, LENGTH_UNITS
-from archmind.rules.schemas import BylawRule, BylawRuleSet, RuleCheckType
+from archmind.rules.schemas import BylawRule, BylawRuleSet, RuleCheckType, RuleStatus
 from archmind.solver.builder import PlacedRoom, build_model_from_solution
 from archmind.solver.schemas import (
     ConflictDetail,
@@ -831,6 +831,12 @@ def _build_cp_model(
                 # Bathrooms and toilets are terminal private rooms — never route access through them!
                 if par.room_type in (RoomType.BATHROOM, RoomType.TOILET):
                     continue
+                # Bedrooms must have independent access — never route through one bedroom to reach another!
+                if par.room_type in (RoomType.BEDROOM, RoomType.MASTER_BEDROOM) and child.room_type in (
+                    RoomType.BEDROOM,
+                    RoomType.MASTER_BEDROOM,
+                ):
+                    continue
                 if {par.room_type, child.room_type} == {RoomType.BATHROOM, RoomType.KITCHEN}:
                     continue
                 pv = m.NewBoolVar(f"f{f_idx}_par_{par.id}_{child.id}")
@@ -989,8 +995,13 @@ def generate_layouts(
     layouts: list[GeneratedLayout] = []
     previous_placements: list[dict[str, tuple[int, int]]] = []
     diversity_notes: list[ConflictDetail] = []
+    rejected_attempts = 0
+    rejection_log: list[str] = []
+    max_total_attempts = cfg.num_layouts + cfg.num_layouts * cfg.max_validation_retries
+    attempt = 0
 
-    for layout_idx in range(1, cfg.num_layouts + 1):
+    while len(layouts) < cfg.num_layouts and attempt < max_total_attempts:
+        attempt += 1
         elapsed_s = time.monotonic() - t_start
         remaining_s = cfg.max_total_seconds - elapsed_s
         if remaining_s <= 0.5:
@@ -1014,19 +1025,19 @@ def generate_layouts(
             avail_d=usable_d,
             enable_vastu=enable_vastu,
             previous_placements=previous_placements,
-            diversity_variant=layout_idx,
+            diversity_variant=attempt,
         )
 
         solver = cp_model.CpSolver()
         solver.parameters.max_time_in_seconds = min(cfg.time_limit_per_layout_s, remaining_s)
         solver.parameters.num_search_workers = 4
-        solver.parameters.random_seed = cfg.random_seed + layout_idx
+        solver.parameters.random_seed = cfg.random_seed + attempt
 
         status = solver.Solve(cp)
         iter_ms = int((time.monotonic() - t_iter) * 1000)
 
         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-            if not layouts:
+            if not layouts and rejected_attempts == 0:
                 conflicts = _diagnose_cp_sat_infeasibility(
                     plot, requirements, vc, specs_by_floor, cfg, grid_mm, usable_w, usable_d, enable_vastu
                 )
@@ -1037,13 +1048,19 @@ def generate_layouts(
                     conflicts=conflicts,
                     explanation="No valid layout exists: " + "; ".join(c.message for c in conflicts),
                     elapsed_ms=elapsed,
+                    rejected_attempts=rejected_attempts,
+                    rejection_log=rejection_log,
                 )
             diversity_notes.append(
                 ConflictDetail(
-                    constraint="diversity",
+                    constraint="validation_retry_exhausted" if not layouts else "diversity",
                     message=(
-                        f"Found {len(layouts)} distinct layout(s); no additional layout met the "
-                        f"minimum diversity separation within remaining constraints."
+                        f"No valid layout passed architectural validation after {rejected_attempts} rejected attempt(s)."
+                        if not layouts
+                        else (
+                            f"Found {len(layouts)} distinct valid layout(s); no additional layout met the "
+                            f"minimum diversity separation within remaining constraints."
+                        )
                     ),
                 )
             )
@@ -1089,9 +1106,28 @@ def generate_layouts(
             stair_max_riser_mm=vc.stair_riser_max_mm,
             stair_min_tread_mm=vc.stair_tread_min_mm,
             stair_min_width_mm=vc.stair_width_min_mm,
-            version_summary=f"OR-Tools CP-SAT generated concept option {layout_idx}.",
+            version_summary=f"OR-Tools CP-SAT generated concept option {len(layouts) + 1}.",
         )
         val_result = validate_building_model(model)
+        rule_report = evaluate_bylaws(model, ruleset) if ruleset is not None else None
+        bylaw_fails = (
+            [r for r in rule_report.results if r.status == RuleStatus.FAIL]
+            if rule_report is not None
+            else []
+        )
+        issue_msgs = [f"[{iss.code}] {iss.message}" for iss in val_result.issues] + [
+            f"[BYLAW:{r.rule_id}] {r.message}" for r in bylaw_fails
+        ]
+
+        # Valid design? == No -> reject candidate, add no-good cut, and loop back to CP-SAT solver.
+        if cfg.enforce_validation_loop and (not val_result.is_valid or bylaw_fails):
+            rejected_attempts += 1
+            rejection_log.append(
+                f"Attempt {attempt} rejected ({len(issue_msgs)} issue(s)): " + "; ".join(issue_msgs[:3])
+            )
+            previous_placements.append(anchor_map)
+            continue
+
         score = compute_score(
             placed_by_floor=placed_by_floor,
             plot=plot,
@@ -1100,36 +1136,72 @@ def generate_layouts(
             min_door_wall_mm=cfg.min_door_wall_mm,
             door_edges_by_floor=door_edges_by_floor,
         )
-        rule_report = evaluate_bylaws(model, ruleset) if ruleset is not None else None
-
         layouts.append(
             GeneratedLayout(
-                index=layout_idx,
+                index=len(layouts) + 1,
                 building_model=model,
                 score=score,
                 rule_report=rule_report,
-                validation_valid=val_result.is_valid,
+                validation_valid=val_result.is_valid and not bylaw_fails,
+                validation_issues=issue_msgs,
                 solve_time_ms=iter_ms,
             )
         )
         previous_placements.append(anchor_map)
 
+    # Design scoring and ranking: sort valid designs descending by score, then daylight, then lower circulation %.
+    layouts.sort(
+        key=lambda lay: (
+            1 if lay.validation_valid else 0,
+            lay.score.total,
+            lay.score.daylight,
+            -lay.score.circulation_pct,
+        ),
+        reverse=True,
+    )
+    for rank_num, lay in enumerate(layouts, start=1):
+        lay.rank = rank_num
+        lay.index = rank_num
+
     elapsed = int((time.monotonic() - t_start) * 1000)
+    if not layouts:
+        conflicts = [
+            ConflictDetail(constraint="architectural_validation", message=msg)
+            for msg in rejection_log[:5]
+        ] or diversity_notes
+        return SolveResponse(
+            status="infeasible",
+            layouts=[],
+            conflicts=conflicts,
+            explanation=(
+                f"No design passed architectural validation after {rejected_attempts} rejected attempt(s)."
+            ),
+            elapsed_ms=elapsed,
+            rejected_attempts=rejected_attempts,
+            rejection_log=rejection_log,
+        )
     if len(layouts) == cfg.num_layouts:
+        retry_note = f" ({rejected_attempts} invalid attempt(s) rejected & re-solved)" if rejected_attempts else ""
         return SolveResponse(
             status="solved",
             layouts=layouts,
             conflicts=[],
-            explanation=f"Generated {len(layouts)} distinct validated layout(s) in {elapsed} ms.",
+            explanation=(
+                f"Generated and ranked {len(layouts)} valid layout(s) in {elapsed} ms{retry_note}."
+            ),
             elapsed_ms=elapsed,
+            rejected_attempts=rejected_attempts,
+            rejection_log=rejection_log,
         )
     return SolveResponse(
         status="partial",
         layouts=layouts,
         conflicts=diversity_notes,
         explanation=(
-            f"Generated {len(layouts)} of {cfg.num_layouts} requested layout(s): "
+            f"Generated and ranked {len(layouts)} of {cfg.num_layouts} requested valid layout(s): "
             + "; ".join(c.message for c in diversity_notes)
         ),
         elapsed_ms=elapsed,
+        rejected_attempts=rejected_attempts,
+        rejection_log=rejection_log,
     )

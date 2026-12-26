@@ -775,8 +775,11 @@ def validate_building_model(model: BuildingModel) -> ValidationResult:
                 )
             )
 
-    # 9. Privacy access check: non-wet rooms must not depend on walking through a bathroom/toilet.
+    # 9. Privacy access check:
+    #    - Non-wet rooms must not depend on walking through a bathroom/toilet.
+    #    - Sleeping rooms (bedroom/master_bedroom) must not require walking through ANOTHER bedroom!
     PRIVATE_WET_TYPES = {"bathroom", "toilet"}
+    BEDROOM_TYPES = {"bedroom", "master_bedroom"}
     non_bath_visited: set[str] = {EXTERIOR_NODE}
     q_priv: deque[str] = deque([EXTERIOR_NODE])
     while q_priv:
@@ -802,7 +805,64 @@ def validate_building_model(model: BuildingModel) -> ValidationResult:
                 )
             )
 
+    # Independent bedroom access: BFS blocking transit through bathroom/toilet OR bedroom/master_bedroom
+    # (allows reaching each bedroom's own entry, forbids routing into a *different* bedroom behind it).
+    bed_free_visited: set[str] = {EXTERIOR_NODE}
+    q_bed: deque[str] = deque([EXTERIOR_NODE])
+    while q_bed:
+        curr = q_bed.popleft()
+        curr_type = room_meta.get(curr, ("", 0, ""))[2] if curr != EXTERIOR_NODE else ""
+        if curr_type in PRIVATE_WET_TYPES or curr_type in BEDROOM_TYPES:
+            continue
+        for nxt in adjacency.get(curr, ()):
+            if nxt not in bed_free_visited:
+                bed_free_visited.add(nxt)
+                q_bed.append(nxt)
+
+    for room_id, (name, floor_idx, room_type) in room_meta.items():
+        if room_id in visited and room_type in BEDROOM_TYPES and room_id not in bed_free_visited:
+            issues.append(
+                ValidationIssue(
+                    code="BEDROOM_PRIVACY_ACCESS",
+                    path=f"floors[{floor_idx}].rooms",
+                    element_ids=[room_id],
+                    message=(
+                        f"Bedroom '{room_id}' ({name}) on floor {floor_idx} requires walking through "
+                        f"another bedroom/bathroom instead of independent circulation access."
+                    ),
+                )
+            )
+
+    # 10. Shared furniture collision detection (no overlapping furniture footprints on same floor).
+    for floor in model.floors:
+        for fa_id, fb_id, label_a, label_b in find_furniture_collisions(floor):
+            issues.append(
+                ValidationIssue(
+                    code="FURNITURE_OVERLAP",
+                    path=f"floors[{floor.index}].furniture",
+                    element_ids=[fa_id, fb_id],
+                    message=f"Furniture '{label_a}' ({fa_id}) overlaps '{label_b}' ({fb_id}) on floor {floor.index}.",
+                )
+            )
+
     return ValidationResult(is_valid=len(issues) == 0, issues=issues)
+
+
+def find_furniture_collisions(floor: Floor) -> list[tuple[str, str, str, str]]:
+    """Shared exact rational polygon collision detector for furniture items on a floor."""
+    hits: list[tuple[str, str, str, str]] = []
+    items = floor.furniture or []
+    fps = [
+        (fu, furniture_footprint(fu.position, fu.width_mm, fu.depth_mm, fu.rotation_deg))
+        for fu in items
+    ]
+    for i in range(len(fps)):
+        fa, fpa = fps[i]
+        for j in range(i + 1, len(fps)):
+            fb, fpb = fps[j]
+            if polygons_overlap_positive_area(fpa, fpb):
+                hits.append((fa.id, fb.id, fa.label, fb.label))
+    return hits
 
 
 def assert_valid_building_model(model: BuildingModel) -> None:

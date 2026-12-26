@@ -506,7 +506,7 @@ def create_studio_router(
             width_mm=req.plot_width_mm,
             depth_mm=req.plot_depth_mm,
             road_side=req.road_side,
-            north_direction_deg=req.north_direction_deg,
+            north_direction_deg=float(req.north_direction_deg) % 360.0,
             setbacks_mm=setbacks,
         )
         room_program = []

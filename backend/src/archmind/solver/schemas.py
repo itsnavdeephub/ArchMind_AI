@@ -29,6 +29,17 @@ class SolverConfig(StrictBaseModel):
     min_door_wall_mm: PosLengthMm = 1000
     enable_vastu: bool = False
     random_seed: int = Field(default=42, strict=True)
+    max_validation_retries: int = Field(
+        default=3,
+        strict=True,
+        ge=1,
+        le=10,
+        description="Max CP-SAT re-solve retries per slot when architectural validation fails.",
+    )
+    enforce_validation_loop: bool = Field(
+        default=True,
+        description="Reject invalid or bylaw-failing candidates and loop back to CP-SAT.",
+    )
 
 
 class RoomSpec(StrictBaseModel):
@@ -77,10 +88,12 @@ class GeneratedLayout(StrictBaseModel):
     """Single validated BuildingModel layout plus its soft scores and bylaw report."""
 
     index: int
+    rank: int | None = None
     building_model: BuildingModel
     score: ScoreBreakdown
     rule_report: RuleEvaluationReport | None = None
     validation_valid: bool
+    validation_issues: list[str] = Field(default_factory=list)
     solve_time_ms: int
 
 
@@ -92,3 +105,5 @@ class SolveResponse(StrictBaseModel):
     conflicts: list[ConflictDetail] = Field(default_factory=list)
     explanation: str
     elapsed_ms: int
+    rejected_attempts: int = 0
+    rejection_log: list[str] = Field(default_factory=list)

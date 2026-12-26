@@ -62,9 +62,25 @@ CREATE TABLE IF NOT EXISTS project_versions (
     model_json TEXT NOT NULL,
     rule_report_json TEXT,
     cost_estimate_json TEXT,
+    review_status TEXT NOT NULL DEFAULT 'draft',
+    review_note TEXT,
+    reviewer_email TEXT,
+    reviewed_at TEXT,
     created_at TEXT NOT NULL,
     UNIQUE(project_id, version),
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS masterplans (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    development_type TEXT NOT NULL,
+    model_json TEXT NOT NULL,
+    metrics_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS project_photos (
@@ -112,10 +128,19 @@ class PlatformDB:
         self._conn.execute("PRAGMA foreign_keys = ON;")
         self._conn.execute("PRAGMA journal_mode = WAL;")
         self._conn.executescript(SCHEMA_SQL)
-        # Safe in-place migration for existing SQLite databases created before brief_json existed.
+        # Safe in-place migrations for existing SQLite databases.
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
         if "brief_json" not in cols:
             self._conn.execute("ALTER TABLE projects ADD COLUMN brief_json TEXT")
+        vcols = {r["name"] for r in self._conn.execute("PRAGMA table_info(project_versions)").fetchall()}
+        for col_name, col_def in (
+            ("review_status", "TEXT NOT NULL DEFAULT 'draft'"),
+            ("review_note", "TEXT"),
+            ("reviewer_email", "TEXT"),
+            ("reviewed_at", "TEXT"),
+        ):
+            if col_name not in vcols:
+                self._conn.execute(f"ALTER TABLE project_versions ADD COLUMN {col_name} {col_def}")
         self._conn.commit()
 
     def close(self) -> None:
@@ -329,11 +354,118 @@ class PlatformDB:
             self._conn.commit()
         return self.get_project(project_id)  # type: ignore[return-value]
 
+    def update_project_meta(self, project_id: str, name: str, brief_dict: dict[str, Any] | None = None) -> None:
+        now = utc_now_iso()
+        with self._lock:
+            if brief_dict is not None:
+                self._conn.execute(
+                    "UPDATE projects SET name = ?, brief_json = ?, updated_at = ? WHERE id = ?",
+                    (name, json.dumps(brief_dict), now, project_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE projects SET name = ?, updated_at = ? WHERE id = ?",
+                    (name, now, project_id),
+                )
+            self._conn.commit()
+
+    def pop_latest_version(self, project_id: str) -> dict[str, Any] | None:
+        """Delete the latest saved version (when >= 2 exist) and restore project review header to the prior version."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT version, review_status, review_note, reviewer_email, reviewed_at FROM project_versions WHERE project_id = ? ORDER BY version DESC LIMIT 2",
+                (project_id,),
+            ).fetchall()
+            if len(rows) < 2:
+                return None
+            latest_v = int(rows[0]["version"])
+            prev = rows[1]
+            self._conn.execute("DELETE FROM project_versions WHERE project_id = ? AND version = ?", (project_id, latest_v))
+            self._conn.execute(
+                """
+                UPDATE projects
+                SET review_status = ?, review_note = ?, reviewer_email = ?, reviewed_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (prev["review_status"], prev["review_note"], prev["reviewer_email"], prev["reviewed_at"], utc_now_iso(), project_id),
+            )
+            self._conn.commit()
+            prev_v = int(prev["version"])
+        return self.get_version(project_id, prev_v)
+
+    def upsert_masterplan(
+        self,
+        owner_id: str,
+        masterplan_id: str | None,
+        name: str,
+        development_type: str,
+        model_dict: dict[str, Any],
+        metrics_dict: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        mid = ""
+        with self._lock:
+            if masterplan_id:
+                existing = self._conn.execute(
+                    "SELECT owner_id FROM masterplans WHERE id = ?", (masterplan_id,)
+                ).fetchone()
+                if existing and existing["owner_id"] == owner_id:
+                    self._conn.execute(
+                        """
+                        UPDATE masterplans
+                        SET name = ?, development_type = ?, model_json = ?, metrics_json = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (name, development_type, json.dumps(model_dict), json.dumps(metrics_dict) if metrics_dict is not None else None, now, masterplan_id),
+                    )
+                    self._conn.commit()
+                    mid = masterplan_id
+            if not mid:
+                mid = uuid4().hex[:12]
+                self._conn.execute(
+                    """
+                    INSERT INTO masterplans (id, owner_id, name, development_type, model_json, metrics_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (mid, owner_id, name, development_type, json.dumps(model_dict), json.dumps(metrics_dict) if metrics_dict is not None else None, now, now),
+                )
+                self._conn.commit()
+        return self.get_masterplan(mid)  # type: ignore[return-value]
+
+    def list_masterplans_for_owner(self, owner_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, owner_id, name, development_type, created_at, updated_at FROM masterplans WHERE owner_id = ? ORDER BY updated_at DESC",
+                (owner_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_masterplan(self, masterplan_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM masterplans WHERE id = ?", (masterplan_id,)).fetchone()
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "owner_id": row["owner_id"],
+            "name": row["name"],
+            "development_type": row["development_type"],
+            "model": json.loads(row["model_json"]),
+            "metrics": json.loads(row["metrics_json"]) if row["metrics_json"] else None,
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def delete_masterplan(self, masterplan_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM masterplans WHERE id = ?", (masterplan_id,))
+            self._conn.commit()
+
     def list_versions(self, project_id: str) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT version, parent_version, author, summary, created_at
+                SELECT version, parent_version, author, summary, review_status, review_note, reviewer_email, reviewed_at, created_at
                 FROM project_versions
                 WHERE project_id = ?
                 ORDER BY version ASC
@@ -358,6 +490,10 @@ class PlatformDB:
             "model": json.loads(row["model_json"]),
             "rule_report": json.loads(row["rule_report_json"]) if row["rule_report_json"] else None,
             "cost_estimate": json.loads(row["cost_estimate_json"]) if row["cost_estimate_json"] else None,
+            "review_status": row["review_status"],
+            "review_note": row["review_note"],
+            "reviewer_email": row["reviewer_email"],
+            "reviewed_at": row["reviewed_at"],
             "created_at": row["created_at"],
         }
 
@@ -367,17 +503,39 @@ class PlatformDB:
         review_status: str,
         review_note: str | None,
         reviewer_email: str,
+        version: int | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(MAX(version), 1) AS max_v FROM project_versions WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+            max_v = int(row["max_v"])
+            target_v = version if version is not None else max_v
             self._conn.execute(
                 """
-                UPDATE projects
-                SET review_status = ?, review_note = ?, reviewer_email = ?, reviewed_at = ?, updated_at = ?
-                WHERE id = ?
+                UPDATE project_versions
+                SET review_status = ?, review_note = ?, reviewer_email = ?, reviewed_at = ?
+                WHERE project_id = ? AND version = ?
                 """,
-                (review_status, review_note, reviewer_email, now, now, project_id),
+                (review_status, review_note, reviewer_email, now, project_id, target_v),
             )
+            # Only mirror onto the project summary header when reviewing the latest version!
+            if target_v == max_v:
+                self._conn.execute(
+                    """
+                    UPDATE projects
+                    SET review_status = ?, review_note = ?, reviewer_email = ?, reviewed_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (review_status, review_note, reviewer_email, now, now, project_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE projects SET updated_at = ? WHERE id = ?",
+                    (now, project_id),
+                )
             self._conn.commit()
         return self.get_project(project_id)  # type: ignore[return-value]
 

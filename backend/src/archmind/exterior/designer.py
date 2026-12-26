@@ -8,6 +8,11 @@ disclaimers pending local municipal bylaws and vendor quotes.
 
 from __future__ import annotations
 
+from archmind.exterior.roof_geometry import (
+    RoofSurfacePatch,
+    derive_roof_surfaces,
+    footprint_supported,
+)
 from archmind.exterior.schemas import (
     BalconyRailingStyle,
     BalconyTerraceSpec,
@@ -28,6 +33,8 @@ from archmind.exterior.schemas import (
     ParkingBaySpec,
     ParkingDrivewaySpec,
     ParkingSurface,
+    PlanterPlacement,
+    SupportReport,
     TerraceFeatureStyle,
     TreePlacement,
 )
@@ -524,156 +531,204 @@ def _build_landscaping(
     )
 
 
+def _road_facing_walls(floor: Floor, road: PlotSide) -> list[tuple[int, int, int, int]]:
+    """Return actual exterior wall spans (x0, y0, x1, y1) facing `road` on this specific storey."""
+    ext_walls = [w for w in floor.walls if w.kind == "exterior"]
+    if not ext_walls:
+        return []
+    spans: list[tuple[int, int, int, int]] = []
+    if road in (PlotSide.SOUTH, PlotSide.NORTH):
+        horiz = [w for w in ext_walls if w.start.y == w.end.y and abs(w.end.x - w.start.x) >= 600]
+        if not horiz:
+            return []
+        target_y = min(w.start.y for w in horiz) if road == PlotSide.SOUTH else max(w.start.y for w in horiz)
+        # Include outermost plane AND stepped road-facing wall planes within 1.5m
+        for w in horiz:
+            if abs(w.start.y - target_y) <= 200:
+                spans.append((min(w.start.x, w.end.x), w.start.y, max(w.start.x, w.end.x), w.end.y))
+    else:
+        vert = [w for w in ext_walls if w.start.x == w.end.x and abs(w.end.y - w.start.y) >= 600]
+        if not vert:
+            return []
+        target_x = max(w.start.x for w in vert) if road == PlotSide.EAST else min(w.start.x for w in vert)
+        for w in vert:
+            if abs(w.start.x - target_x) <= 200:
+                spans.append((w.start.x, min(w.start.y, w.end.y), w.end.x, max(w.start.y, w.end.y)))
+    return spans
+
+
 def _build_facade_elements(
     model: BuildingModel,
     style: FacadeStylePreset,
     mat: FacadeMaterialPreset,
     env: Rect,
 ) -> list[FacadeElement]:
+    """Attach facade details directly to each storey's actual road-facing exterior wall segments.
+
+    Indian Contemporary composition viewed from the street facing `road_side`:
+    - Terracotta jaali screen sits on the viewer's UPPER LEFT.
+    - Teak vertical louvers/fins sit on the viewer's UPPER RIGHT.
+    """
     road = model.plot.road_side
-    top_floor = max(model.floors, key=lambda f: f.index)
+    sorted_floors = sorted(model.floors, key=lambda f: f.index)
+    top_floor = sorted_floors[-1]
+    is_x_road = road in (PlotSide.SOUTH, PlotSide.NORTH)
     elems: list[FacadeElement] = []
 
-    cx = (env[0] + env[2]) // 2
-    cy = (env[1] + env[3]) // 2
-    span_x = max(1600, env[2] - env[0])
-    span_y = max(1600, env[3] - env[1])
+    for floor in sorted_floors:
+        spans = _road_facing_walls(floor, road)
+        if not spans:
+            continue
+        # Union bounding span along the real road-facing exterior wall on this floor
+        if is_x_road:
+            u0 = min(s[0] for s in spans)
+            u1 = max(s[2] for s in spans)
+            face_const = spans[0][1]
+            # Viewed from street: SOUTH looks +Y (left=-X, right=+X); NORTH looks -Y (left=+X, right=-X)
+            left_is_min = road == PlotSide.SOUTH
+            out_dir = -1 if road == PlotSide.SOUTH else 1
+        else:
+            u0 = min(s[1] for s in spans)
+            u1 = max(s[3] for s in spans)
+            face_const = spans[0][0]
+            # Viewed from street: EAST looks -X (left=-Y, right=+Y); WEST looks +X (left=+Y, right=-Y)
+            left_is_min = road == PlotSide.EAST
+            out_dir = 1 if road == PlotSide.EAST else -1
 
-    def road_face_pos(offset_along: int, out_offset: int) -> Point2D:
-        if road == PlotSide.SOUTH:
-            return Point2D(x=cx + offset_along, y=env[1] - out_offset)
-        if road == PlotSide.NORTH:
-            return Point2D(x=cx + offset_along, y=env[3] + out_offset)
-        if road == PlotSide.EAST:
-            return Point2D(x=env[2] + out_offset, y=cy + offset_along)
-        return Point2D(x=env[0] - out_offset, y=cy + offset_along)
+        span_len = max(1200, u1 - u0)
+        u_mid = (u0 + u1) // 2
 
-    is_x_road = road in (PlotSide.SOUTH, PlotSide.NORTH)
-    span_front = span_x if is_x_road else span_y
+        def at_face(u: int, out_mm: int) -> Point2D:
+            if is_x_road:
+                return Point2D(x=u, y=face_const + out_dir * out_mm)
+            return Point2D(x=face_const + out_dir * out_mm, y=u)
 
-    for floor in model.floors:
+        # Cornice slab edge band attached flush along the actual floor wall plane
         if style.has_stone_banding or style.key == "minimalist":
-            bw = span_front + 240 if is_x_road else 260
-            bd = 260 if is_x_road else span_front + 240
             elems.append(
                 FacadeElement(
                     id=f"cornice_f{floor.index}",
                     kind="cornice_band",
                     side=road,
-                    center_mm=road_face_pos(0, 120),
-                    width_mm=bw,
-                    depth_mm=bd,
-                    height_mm=140 if style.key == "minimalist" else 220,
-                    base_z_mm=floor.elevation_mm + floor.floor_to_floor_height_mm - 200,
+                    center_mm=at_face(u_mid, 110),
+                    width_mm=span_len + 180 if is_x_road else 220,
+                    depth_mm=220 if is_x_road else span_len + 180,
+                    height_mm=130 if style.key == "minimalist" else 200,
+                    base_z_mm=floor.elevation_mm + floor.floor_to_floor_height_mm - 180,
                     material_hex=mat.accent_hex if style.key == "luxury" else mat.parapet_hex,
-                    note="Projected slab band articulating floor datum and weather drip edge.",
+                    note="Projected slab band attached directly to storey exterior wall plane.",
                 )
             )
 
         if style.has_chajja_overhangs:
-            cw = max(1400, int(span_front * 0.42)) if is_x_road else 600
-            cd = 600 if is_x_road else max(1400, int(span_front * 0.42))
+            # Place chajja flush against the longest actual exterior wall segment on this floor
+            best = max(spans, key=lambda s: (s[2] - s[0]) if is_x_road else (s[3] - s[1]))
+            bu0, bu1 = (best[0], best[2]) if is_x_road else (best[1], best[3])
+            cw = max(1000, min(3200, int((bu1 - bu0) * 0.65)))
             elems.append(
                 FacadeElement(
                     id=f"chajja_f{floor.index}",
                     kind="chajja_overhang",
                     side=road,
-                    center_mm=road_face_pos(-int(span_front * 0.14), 300),
-                    width_mm=cw,
-                    depth_mm=cd,
-                    height_mm=110,
+                    center_mm=at_face((bu0 + bu1) // 2, 260),
+                    width_mm=cw if is_x_road else 520,
+                    depth_mm=520 if is_x_road else cw,
+                    height_mm=100,
                     base_z_mm=floor.elevation_mm + 2150,
-                    material_hex=mat.parapet_hex,
-                    note="600 mm deep monsoon/solar chajja shading road-facing openings.",
+                    material_hex=mat.wood_hex if style.key == "indian_contemporary" else mat.parapet_hex,
+                    note="520 mm deep chajja overhang with teak soffit seated against real wall segment.",
                 )
             )
 
-    if style.has_jali_screens:
-        jw = min(2800, max(1200, int(span_front * 0.34))) if is_x_road else 180
-        jd = 180 if is_x_road else min(2800, max(1200, int(span_front * 0.34)))
-        target_floor = top_floor if len(model.floors) > 1 else model.floors[0]
-        elems.append(
-            FacadeElement(
-                id="indian_jali_screen",
-                kind="jali_screen",
-                side=road,
-                center_mm=road_face_pos(int(span_front * 0.24), 160),
-                width_mm=jw,
-                depth_mm=jd,
-                height_mm=min(2400, target_floor.ceiling_height_mm - 300),
-                base_z_mm=target_floor.elevation_mm + 200,
-                material_hex="#b96846",
-                note="Perforated terracotta jali screen filtering western/harsh glare while enabling passive airflow.",
-            )
-        )
+        # Upper-storey signature composition (or ground floor on single-storey homes)
+        if floor.index == top_floor.index:
+            left_u = int(u0 + span_len * 0.24) if left_is_min else int(u1 - span_len * 0.24)
+            right_u = int(u1 - span_len * 0.24) if left_is_min else int(u0 + span_len * 0.24)
 
-    if style.has_timber_louvers:
-        lw = min(2000, max(900, int(span_front * 0.24))) if is_x_road else 160
-        ld = 160 if is_x_road else min(2000, max(900, int(span_front * 0.24)))
-        elems.append(
-            FacadeElement(
-                id="timber_louver_panel",
-                kind="timber_louver",
-                side=road,
-                center_mm=road_face_pos(-int(span_front * 0.26), 140),
-                width_mm=lw,
-                depth_mm=ld,
-                height_mm=min(2600, top_floor.ceiling_height_mm),
-                base_z_mm=top_floor.elevation_mm,
-                material_hex=mat.wood_hex,
-                note="Seasoned timber/WPC vertical louver privacy fin.",
-            )
-        )
+            if style.has_jali_screens:
+                jw = min(2600, max(1200, int(span_len * 0.34)))
+                elems.append(
+                    FacadeElement(
+                        id="indian_jali_screen",
+                        kind="jali_screen",
+                        side=road,
+                        center_mm=at_face(left_u, 150),
+                        width_mm=jw if is_x_road else 160,
+                        depth_mm=160 if is_x_road else jw,
+                        height_mm=min(2300, max(1400, floor.ceiling_height_mm - 300)),
+                        base_z_mm=floor.elevation_mm + 220,
+                        material_hex="#b96846",
+                        note="Upper-left terracotta jaali screen mounted flush on real road-facing wall.",
+                    )
+                )
 
-    if style.has_pitched_eaves or style.key == "luxury":
-        for sign, tag in ((-1, "left"), (1, "right")):
+            if style.has_timber_louvers:
+                lw = min(1900, max(900, int(span_len * 0.24)))
+                elems.append(
+                    FacadeElement(
+                        id="timber_louver_panel",
+                        kind="timber_louver",
+                        side=road,
+                        center_mm=at_face(right_u, 130),
+                        width_mm=lw if is_x_road else 150,
+                        depth_mm=150 if is_x_road else lw,
+                        height_mm=min(2500, floor.ceiling_height_mm),
+                        base_z_mm=floor.elevation_mm,
+                        material_hex=mat.wood_hex,
+                        note="Upper-right vertical teak privacy fins anchored flush to exterior wall.",
+                    )
+                )
+
+            if style.has_pitched_eaves or style.key == "luxury":
+                for u_pos, tag in ((u0 + 160, "left"), (u1 - 160, "right")):
+                    elems.append(
+                        FacadeElement(
+                            id=f"pilaster_{tag}",
+                            kind="pilaster",
+                            side=road,
+                            center_mm=at_face(u_pos, 110),
+                            width_mm=300,
+                            depth_mm=300,
+                            height_mm=top_floor.elevation_mm + top_floor.floor_to_floor_height_mm,
+                            base_z_mm=0,
+                            material_hex=mat.plinth_hex,
+                            note="Corner framing pilaster aligned with real exterior corner.",
+                        )
+                    )
+
+            # Projecting planter ledge with visible corbel brackets anchored directly to real wall
+            lw_p = min(2200, max(1000, int(span_len * 0.30)))
             elems.append(
                 FacadeElement(
-                    id=f"pilaster_{tag}",
-                    kind="pilaster",
+                    id="front_planter_ledge",
+                    kind="planter_ledge",
                     side=road,
-                    center_mm=road_face_pos(sign * (span_front // 2 - 180), 120),
-                    width_mm=340,
-                    depth_mm=340,
-                    height_mm=top_floor.elevation_mm + top_floor.floor_to_floor_height_mm,
-                    base_z_mm=0,
+                    center_mm=at_face(u_mid, 240),
+                    width_mm=lw_p if is_x_road else 400,
+                    depth_mm=400 if is_x_road else lw_p,
+                    height_mm=340,
+                    base_z_mm=floor.elevation_mm + 520 if len(sorted_floors) > 1 else 260,
                     material_hex=mat.plinth_hex,
-                    note="Corner architectural framing pilaster.",
+                    note="Projecting planter trough supported on steel/concrete corbel brackets tied flush to wall.",
                 )
             )
-
-    # Planter ledge for biophilic warmth on upper floor / terrace frontage
-    elems.append(
-        FacadeElement(
-            id="front_planter_ledge",
-            kind="planter_ledge",
-            side=road,
-            center_mm=road_face_pos(0, 260),
-            width_mm=min(2600, int(span_front * 0.4)) if is_x_road else 420,
-            depth_mm=420 if is_x_road else min(2600, int(span_front * 0.4)),
-            height_mm=380,
-            base_z_mm=top_floor.elevation_mm + 850 if len(model.floors) > 1 else 200,
-            material_hex=mat.plinth_hex,
-            note="Built-in waterproofed planter trough with overflow drain.",
-        )
-    )
     return elems
 
 
 def _build_balcony_terrace(
     model: BuildingModel,
-    env: Rect,
+    patches: list[RoofSurfacePatch],
+    ambiguous_notes: list[str],
     railing: BalconyRailingStyle,
     terrace: TerraceFeatureStyle,
     mat: FacadeMaterialPreset,
-) -> BalconyTerraceSpec:
+) -> tuple[BalconyTerraceSpec, SupportReport]:
+    """Seat pergola & 650x650 mm planters strictly inside actual usable roof surfaces."""
+    repositioned: list[str] = []
+    omitted: list[str] = []
+
     top_floor = max(model.floors, key=lambda f: f.index)
-    roof_z = top_floor.elevation_mm + top_floor.floor_to_floor_height_mm
-    has_pergola = terrace in ("pergola_garden", "lounge_deck")
-    pw = max(1800, min(4200, int((env[2] - env[0]) * 0.48)))
-    pd = max(1600, min(3600, int((env[3] - env[1]) * 0.42)))
-    pcx = (env[0] + env[2]) // 2
-    pcy = (env[1] + env[3]) // 2
+    default_z = top_floor.elevation_mm + top_floor.floor_to_floor_height_mm
     railing_hex = (
         "#b96846"
         if railing == "terracotta_jali"
@@ -683,26 +738,130 @@ def _build_balcony_terrace(
         if railing == "masonry_parapet"
         else "#88c9e0"
     )
-    planters = [
-        Point2D(x=env[0] + 450, y=env[1] + 450),
-        Point2D(x=env[2] - 450, y=env[1] + 450),
-        Point2D(x=env[2] - 450, y=env[3] - 450),
-    ]
-    return BalconyTerraceSpec(
+
+    # Sort roof patches by top-floor first, then largest area!
+    sorted_patches = sorted(patches, key=lambda p: (1 if p.is_top_floor else 0, p.rect.area_sqm), reverse=True)
+
+    # --- 1. Pergola placement (must fit ALL 4 post bases + clearance on ONE continuous roof patch) ---
+    want_pergola = terrace in ("pergola_garden", "lounge_deck")
+    has_pergola = False
+    pergola_center: Point2D | None = None
+    pw = 0
+    pd = 0
+    pergola_z = default_z
+    pergola_h = 0
+
+    if want_pergola:
+        edge_clear = 450
+        post_half = 75  # 150x150 mm post base
+        best_patch = next(
+            (
+                p
+                for p in sorted_patches
+                if (p.rect.width - 2 * edge_clear) >= 2000 and (p.rect.depth - 2 * edge_clear) >= 1800
+            ),
+            None,
+        )
+        if best_patch is not None:
+            r = best_patch.rect
+            pw = min(4000, max(2000, r.width - 2 * edge_clear))
+            pd = min(3400, max(1800, r.depth - 2 * edge_clear))
+            cx = (r.x0 + r.x1) // 2
+            cy = (r.y0 + r.y1) // 2
+            # Verify ALL FOUR 150x150 mm post footprints explicitly
+            all_posts_ok = all(
+                footprint_supported(
+                    cx + sx * (pw // 2),
+                    cy + sy * (pd // 2),
+                    post_half * 2,
+                    post_half * 2,
+                    best_patch.elevation_mm,
+                    patches,
+                    edge_clearance_mm=120,
+                )
+                for sx in (-1, 1)
+                for sy in (-1, 1)
+            )
+            if all_posts_ok:
+                has_pergola = True
+                pergola_center = Point2D(x=cx, y=cy)
+                pergola_z = best_patch.elevation_mm
+                pergola_h = 2450
+                if not best_patch.is_top_floor:
+                    repositioned.append(
+                        f"Pergola placed on lower terrace roof (floor {best_patch.floor_index}, z={pergola_z} mm) because top roof had insufficient continuous span."
+                    )
+                else:
+                    repositioned.append(
+                        f"Pergola fitted & centered on continuous roof patch ({r.width}×{r.depth} mm -> pergola {pw}×{pd} mm)."
+                    )
+            else:
+                omitted.append("Pergola omitted: not all four 150×150 mm post bases fit inside a valid roof slab.")
+        else:
+            omitted.append("Pergola omitted: no continuous roof patch >= 2900×2700 mm (with 450 mm parapet clearance).")
+
+    # --- 2. Rooftop planters (full 650x650 mm footprint + 250 mm inset check!) ---
+    placed_planters: list[PlanterPlacement] = []
+    planter_pts: list[Point2D] = []
+    planter_size = 650
+    planter_clear = 260
+
+    for patch in sorted_patches:
+        r = patch.rect
+        if r.width < planter_size + 2 * planter_clear or r.depth < planter_size + 2 * planter_clear:
+            continue
+        corners = [
+            (r.x0 + planter_clear + planter_size // 2, r.y0 + planter_clear + planter_size // 2),
+            (r.x1 - planter_clear - planter_size // 2, r.y0 + planter_clear + planter_size // 2),
+            (r.x1 - planter_clear - planter_size // 2, r.y1 - planter_clear - planter_size // 2),
+            (r.x0 + planter_clear + planter_size // 2, r.y1 - planter_clear - planter_size // 2),
+        ]
+        for px, py in corners:
+            if len(placed_planters) >= 4:
+                break
+            if any(abs(pp.position_mm.x - px) < 1200 and abs(pp.position_mm.y - py) < 1200 and pp.base_z_mm == patch.elevation_mm for pp in placed_planters):
+                continue
+            if footprint_supported(px, py, planter_size, planter_size, patch.elevation_mm, patches, edge_clearance_mm=120):
+                placed_planters.append(
+                    PlanterPlacement(
+                        id=f"planter_{len(placed_planters) + 1}",
+                        position_mm=Point2D(x=px, y=py),
+                        base_z_mm=patch.elevation_mm,
+                        width_mm=planter_size,
+                        depth_mm=planter_size,
+                        height_mm=420,
+                    )
+                )
+                planter_pts.append(Point2D(x=px, y=py))
+        if len(placed_planters) >= 4:
+            break
+
+    if not placed_planters:
+        omitted.append("Rooftop planters omitted: no roof patch fits a 650×650 mm planter with edge clearance.")
+
+    support_report = SupportReport(
+        roof_patch_count=len(patches),
+        repositioned_elements=repositioned,
+        omitted_elements=omitted,
+        ambiguous_zones=ambiguous_notes,
+    )
+    spec = BalconyTerraceSpec(
         railing_style=railing,
         railing_height_mm=1050,
         railing_hex=railing_hex,
         terrace_style=terrace,
         has_pergola=has_pergola,
-        pergola_center_mm=Point2D(x=pcx, y=pcy) if has_pergola else None,
-        pergola_width_mm=pw if has_pergola else 0,
-        pergola_depth_mm=pd if has_pergola else 0,
-        pergola_base_z_mm=roof_z if has_pergola else 0,
-        pergola_height_mm=2450 if has_pergola else 0,
-        planter_positions_mm=planters,
-        planter_z_mm=roof_z,
+        pergola_center_mm=pergola_center,
+        pergola_width_mm=pw,
+        pergola_depth_mm=pd,
+        pergola_base_z_mm=pergola_z,
+        pergola_height_mm=pergola_h,
+        planter_positions_mm=planter_pts,
+        placed_planters=placed_planters,
+        planter_z_mm=placed_planters[0].base_z_mm if placed_planters else default_z,
         waterproofing_note="Slope roof terrace slab 1:80 to rainwater downpipes with brick-bat coba / membrane waterproofing.",
     )
+    return spec, support_report
 
 
 def _build_exterior_lights(
@@ -808,11 +967,12 @@ def design_exterior(req: ExteriorDesignRequest) -> ExteriorDesignPlan:
     built_rects = [_rect_of_points(r.polygon) for r in (ground_floor.rooms or []) if not r.is_exterior]
     env = _env_union(built_rects, model.plot.width_mm, model.plot.depth_mm)
 
+    roof_patches, ambiguous_notes = derive_roof_surfaces(model)
     parking, drv_rect, g0, g1 = _build_driveway_and_parking(model, env, req.parking_surface, req.carport_canopy)
     boundary = _build_boundary_wall(model, req.boundary_wall_height_mm, gate_type, g0, g1, mat)
     landscaping = _build_landscaping(model, built_rects, drv_rect, landscape_preset)
     facade_elements = _build_facade_elements(model, style, mat, env)
-    balcony_terrace = _build_balcony_terrace(model, env, railing, terrace_style, mat)
+    balcony_terrace, support_report = _build_balcony_terrace(model, roof_patches, ambiguous_notes, railing, terrace_style, mat)
     lights = _build_exterior_lights(model, style, boundary, drv_rect, env, balcony_terrace)
 
     light_desc = {
@@ -841,6 +1001,7 @@ def design_exterior(req: ExteriorDesignRequest) -> ExteriorDesignPlan:
         landscaping=landscaping,
         balcony_and_terrace=balcony_terrace,
         exterior_lights=lights,
+        support_report=support_report,
         render_prompt=render_prompt,
         disclaimers=[
             "ILLUSTRATIVE — Exterior concept visualization only; NOT a construction or permit drawing.",

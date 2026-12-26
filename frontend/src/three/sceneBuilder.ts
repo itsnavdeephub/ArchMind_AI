@@ -13,6 +13,7 @@
 
 import * as THREE from "three";
 import type { BuildingModel, Door, Floor, Furniture, Room, Stair, Wall, Window as WinModel } from "../types/building.ts";
+import { subtractPolygonsToRects, type RoofPatch } from "./polygonOps.ts";
 
 export const MM_TO_M = 0.001;
 
@@ -52,6 +53,7 @@ export interface SceneMetadata {
 export interface BuiltBuildingScene {
   root: THREE.Group;
   roofGroup: THREE.Group;
+  roofPatches: RoofPatch[];
   floorGroups: Map<number, THREE.Group>;
   materials: MaterialPool;
   metadata: SceneMetadata;
@@ -121,25 +123,39 @@ function createMaterialPool() {
   const pool = {
     plot: new THREE.MeshStandardMaterial({ color: 0xdfe4d8, roughness: 0.95, metalness: 0.0 }),
     road: new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.92, metalness: 0.0 }),
-    slab: new THREE.MeshStandardMaterial({ color: 0xd6d1c7, roughness: 0.88, metalness: 0.0 }),
+    slab: new THREE.MeshStandardMaterial({ color: 0xc9c3b8, roughness: 0.88, metalness: 0.0 }), // slab edge / fascia
+    plinth: new THREE.MeshStandardMaterial({ color: 0x4e555e, roughness: 0.82, metalness: 0.04 }), // honed charcoal basalt plinth
     floorLiving: new THREE.MeshStandardMaterial({ color: 0xe6dcc8, roughness: 0.72, metalness: 0.0 }),
     floorBedroom: new THREE.MeshStandardMaterial({ color: 0xd8c3a5, roughness: 0.76, metalness: 0.0 }),
     floorWet: new THREE.MeshStandardMaterial({ color: 0xcbd5df, roughness: 0.55, metalness: 0.05 }),
     floorExterior: new THREE.MeshStandardMaterial({ color: 0xc7ced4, roughness: 0.9, metalness: 0.0 }),
-    wallExterior: new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.86, metalness: 0.0 }),
+    wallExterior: new THREE.MeshStandardMaterial({ color: 0xe9e1d2, roughness: 0.82, metalness: 0.0, envMapIntensity: 0.95 }),
     wallInterior: new THREE.MeshStandardMaterial({ color: 0xe8e4dc, roughness: 0.88, metalness: 0.0 }),
-    roof: new THREE.MeshStandardMaterial({ color: 0xc9c4ba, roughness: 0.9, metalness: 0.0 }),
-    parapet: new THREE.MeshStandardMaterial({ color: 0xdcd7cd, roughness: 0.88, metalness: 0.0 }),
-    doorFrame: new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.75, metalness: 0.05 }),
-    doorLeaf: new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.65, metalness: 0.05 }),
-    windowFrame: new THREE.MeshStandardMaterial({ color: 0x2f3b46, roughness: 0.5, metalness: 0.25 }),
-    glass: new THREE.MeshStandardMaterial({
-      color: 0x88c9e0,
-      roughness: 0.12,
-      metalness: 0.1,
+    roof: new THREE.MeshStandardMaterial({ color: 0xc9c4ba, roughness: 0.88, metalness: 0.0 }),
+    parapet: new THREE.MeshStandardMaterial({ color: 0xdcd3c3, roughness: 0.84, metalness: 0.0 }),
+    coping: new THREE.MeshStandardMaterial({ color: 0xede6da, roughness: 0.72, metalness: 0.0 }),
+    doorFrame: new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.72, metalness: 0.05 }),
+    doorLeaf: new THREE.MeshStandardMaterial({ color: 0x7b4c24, roughness: 0.58, metalness: 0.05 }),
+    windowFrame: new THREE.MeshStandardMaterial({ color: 0x262d34, roughness: 0.36, metalness: 0.45 }),
+    glass: new THREE.MeshPhysicalMaterial({
+      color: 0xaad4e4,
+      roughness: 0.05,
+      metalness: 0.06,
+      ior: 1.52,
+      reflectivity: 0.95,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      envMapIntensity: 1.9,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.46,
       depthWrite: false,
+    }),
+    curtain: new THREE.MeshStandardMaterial({
+      color: 0xebe4d6,
+      roughness: 0.95,
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
     }),
     stair: new THREE.MeshStandardMaterial({ color: 0xbcb7ad, roughness: 0.82, metalness: 0.0 }),
     furnitureWood: new THREE.MeshStandardMaterial({ color: 0x8f6b4a, roughness: 0.75, metalness: 0.0 }),
@@ -211,6 +227,29 @@ function addWallBox(
   const len = s1 - s0;
   const h = z1 - z0;
   const geo = new THREE.BoxGeometry(len * MM_TO_M, h * MM_TO_M, thicknessMm * MM_TO_M);
+  // World-space metre UVs so coursing joints continue seamlessly across piers, sills & headers!
+  const uAttr = geo.attributes.uv;
+  const posAttr = geo.attributes.position;
+  const normAttr = geo.attributes.normal;
+  const tileM = 2.0; // 1 texture tile = 2.0 m x 2.0 m real architectural scale
+  for (let i = 0; i < uAttr.count; i++) {
+    const nx = Math.abs(normAttr.getX(i));
+    const ny = Math.abs(normAttr.getY(i));
+    const lx = posAttr.getX(i);
+    const ly = posAttr.getY(i);
+    const lz = posAttr.getZ(i);
+    const worldS = ((s0 + s1) / 2) * MM_TO_M + lx;
+    const worldZ = (floorElevMm + (z0 + z1) / 2) * MM_TO_M + ly;
+    if (ny > 0.5) {
+      uAttr.setXY(i, worldS / tileM, lz / tileM);
+    } else if (nx > 0.5) {
+      uAttr.setXY(i, lz / tileM, worldZ / tileM);
+    } else {
+      uAttr.setXY(i, worldS / tileM, worldZ / tileM);
+    }
+  }
+  uAttr.needsUpdate = true;
+
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = name;
   const sMid = (s0 + s1) / 2;
@@ -360,11 +399,44 @@ function buildWindowMesh(
   const right = new THREE.Mesh(new THREE.BoxGeometry(bar, hM, dM), mats.windowFrame);
   right.position.set(wM / 2 - bar / 2, 0, 0);
   const mullion = new THREE.Mesh(new THREE.BoxGeometry(bar * 0.65, hM - bar * 2, dM * 0.5), mats.windowFrame);
+  // Recessed glazing + perimeter reveal surround + transom bar + projecting stone sill + pleated curtains!
   const pane = new THREE.Mesh(
     new THREE.BoxGeometry(Math.max(0.1, wM - bar * 2), Math.max(0.1, hM - bar * 2), 0.02),
     mats.glass,
   );
-  winGroup.add(top, bottom, left, right, mullion, pane);
+  pane.position.z = -0.055;
+  const sill = new THREE.Mesh(
+    new THREE.BoxGeometry(wM + 0.12, 0.055, dM + 0.12),
+    mats.coping,
+  );
+  sill.position.set(0, -hM / 2 + 0.005, 0.035);
+  sill.castShadow = true;
+  // Architectural projecting head brow / reveal trim (zero opening drift!)
+  const brow = new THREE.Mesh(
+    new THREE.BoxGeometry(wM + 0.10, 0.05, 0.075),
+    mats.coping,
+  );
+  brow.position.set(0, hM / 2 + 0.015, dM * 0.5 + 0.025);
+  brow.castShadow = true;
+  winGroup.add(top, bottom, left, right, mullion, pane, sill, brow);
+  if (hM >= 1.35) {
+    const transom = new THREE.Mesh(
+      new THREE.BoxGeometry(Math.max(0.1, wM - bar * 2), bar * 0.65, dM * 0.45),
+      mats.windowFrame,
+    );
+    transom.position.set(0, hM * 0.18, 0);
+    winGroup.add(transom);
+  }
+  const curtainW = Math.max(0.08, (wM - bar * 2) * 0.2);
+  for (const sideSign of [-1, 1]) {
+    const cStrip = new THREE.Mesh(
+      new THREE.PlaneGeometry(curtainW, Math.max(0.1, hM - bar * 2)),
+      mats.curtain,
+    );
+    cStrip.position.set(sideSign * (wM / 2 - bar - curtainW / 2), 0, -0.085);
+    cStrip.rotation.y = sideSign * 0.14; // subtle angled fold for depth
+    winGroup.add(cStrip);
+  }
 
   winGroup.userData = {
     kind: "window",
@@ -402,7 +474,9 @@ function buildStairGroup(stair: Stair, model: BuildingModel, mats: MaterialPool)
   const toFloor = model.floors.find((f) => f.index === stair.to_floor_index);
   const baseElevMm = fromFloor?.elevation_mm ?? 0;
   const topElevMm = toFloor?.elevation_mm ?? baseElevMm + stair.riser_count * stair.riser_height_mm;
-  const riseMm = (topElevMm - baseElevMm) / stair.riser_count;
+  const totalRiseMm = Math.max(200, topElevMm - baseElevMm);
+  const risers = Math.max(2, stair.riser_count);
+  const riseMm = totalRiseMm / risers;
 
   const xs = stair.footprint.map((p) => p.x);
   const ys = stair.footprint.map((p) => p.y);
@@ -412,15 +486,104 @@ function buildStairGroup(stair: Stair, model: BuildingModel, mats: MaterialPool)
   const y1 = Math.max(...ys);
   const wMm = x1 - x0;
   const dMm = y1 - y0;
-  const stepAlongX = wMm >= dMm;
+  const longAlongX = wMm >= dMm;
 
-  for (let i = 0; i < stair.riser_count; i++) {
+  // Real dog-leg / U-shaped multi-flight staircase with two parallel flights & mid-level landing!
+  if ((stair.stair_type === "dog_leg" || stair.stair_type === "u_shaped") && risers >= 4) {
+    const landingMm = Math.min(stair.landing_depth_mm || 950, (longAlongX ? wMm : dMm) * 0.42);
+    const flightLenMm = Math.max(600, (longAlongX ? wMm : dMm) - landingMm);
+    const gapMm = Math.min(180, (longAlongX ? dMm : wMm) * 0.08);
+    const laneThickMm = Math.max(400, ((longAlongX ? dMm : wMm) - gapMm) / 2);
+    const halfRisers = Math.ceil(risers / 2);
+    const upperRisers = risers - halfRisers;
+    const midElevMm = baseElevMm + halfRisers * riseMm;
+    const slabThickMm = 150;
+
+    // Flight 1 (ascending from start toward mid-landing)
+    for (let i = 0; i < halfRisers; i++) {
+      const stepH = (i + 1) * riseMm;
+      const tread = flightLenMm / halfRisers;
+      const box = longAlongX
+        ? new THREE.BoxGeometry(tread * MM_TO_M, stepH * MM_TO_M, laneThickMm * MM_TO_M)
+        : new THREE.BoxGeometry(laneThickMm * MM_TO_M, stepH * MM_TO_M, tread * MM_TO_M);
+      const mesh = new THREE.Mesh(box, mats.stair);
+      const cx = longAlongX ? x0 + (i + 0.5) * tread : x0 + laneThickMm / 2;
+      const cy = longAlongX ? y0 + laneThickMm / 2 : y0 + (i + 0.5) * tread;
+      mesh.position.copy(modelToThree(cx, cy, baseElevMm + stepH / 2));
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      g.add(mesh);
+    }
+
+    // Mid-level half landing slab spanning both flights
+    const lBox = longAlongX
+      ? new THREE.BoxGeometry(landingMm * MM_TO_M, slabThickMm * MM_TO_M, dMm * MM_TO_M)
+      : new THREE.BoxGeometry(wMm * MM_TO_M, slabThickMm * MM_TO_M, landingMm * MM_TO_M);
+    const landing = new THREE.Mesh(lBox, mats.stair);
+    const lcx = longAlongX ? x1 - landingMm / 2 : (x0 + x1) / 2;
+    const lcy = longAlongX ? (y0 + y1) / 2 : y1 - landingMm / 2;
+    landing.position.copy(modelToThree(lcx, lcy, midElevMm - slabThickMm / 2));
+    landing.castShadow = true;
+    landing.receiveShadow = true;
+    g.add(landing);
+
+    // Flight 2 (returning side-by-side from mid-landing up to upper floor)
+    for (let i = 0; i < upperRisers; i++) {
+      const tread = flightLenMm / Math.max(1, upperRisers);
+      const stepTopMm = midElevMm + (i + 1) * riseMm;
+      const stepH = Math.max(120, stepTopMm - midElevMm + slabThickMm);
+      const box = longAlongX
+        ? new THREE.BoxGeometry(tread * MM_TO_M, stepH * MM_TO_M, laneThickMm * MM_TO_M)
+        : new THREE.BoxGeometry(laneThickMm * MM_TO_M, stepH * MM_TO_M, tread * MM_TO_M);
+      const mesh = new THREE.Mesh(box, mats.stair);
+      const cx = longAlongX ? x1 - landingMm - (i + 0.5) * tread : x1 - laneThickMm / 2;
+      const cy = longAlongX ? y1 - laneThickMm / 2 : y1 - landingMm - (i + 0.5) * tread;
+      mesh.position.copy(modelToThree(cx, cy, stepTopMm - stepH / 2));
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      g.add(mesh);
+    }
+    return g;
+  }
+
+  // L-shaped staircase: lower leg + corner landing + perpendicular upper leg
+  if (stair.stair_type === "l_shaped" && risers >= 4) {
+    const landingMm = Math.min(wMm, dMm) * 0.45;
+    const halfRisers = Math.ceil(risers / 2);
+    const upperRisers = risers - halfRisers;
+    const midElevMm = baseElevMm + halfRisers * riseMm;
+    const f1Len = Math.max(400, wMm - landingMm);
+    for (let i = 0; i < halfRisers; i++) {
+      const tread = f1Len / halfRisers;
+      const stepH = (i + 1) * riseMm;
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(tread * MM_TO_M, stepH * MM_TO_M, landingMm * MM_TO_M), mats.stair);
+      mesh.position.copy(modelToThree(x0 + (i + 0.5) * tread, y0 + landingMm / 2, baseElevMm + stepH / 2));
+      mesh.castShadow = true;
+      g.add(mesh);
+    }
+    const landing = new THREE.Mesh(new THREE.BoxGeometry(landingMm * MM_TO_M, 0.16, landingMm * MM_TO_M), mats.stair);
+    landing.position.copy(modelToThree(x1 - landingMm / 2, y0 + landingMm / 2, midElevMm - 80));
+    g.add(landing);
+    const f2Len = Math.max(400, dMm - landingMm);
+    for (let i = 0; i < upperRisers; i++) {
+      const tread = f2Len / Math.max(1, upperRisers);
+      const stepTop = midElevMm + (i + 1) * riseMm;
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(landingMm * MM_TO_M, (i + 1) * riseMm * MM_TO_M + 0.16, tread * MM_TO_M), mats.stair);
+      mesh.position.copy(modelToThree(x1 - landingMm / 2, y0 + landingMm + (i + 0.5) * tread, stepTop - ((i + 1) * riseMm + 160) / 2));
+      mesh.castShadow = true;
+      g.add(mesh);
+    }
+    return g;
+  }
+
+  // Straight staircase fallback
+  for (let i = 0; i < risers; i++) {
     const stepH = (i + 1) * riseMm * MM_TO_M;
-    const stepW = stepAlongX ? (wMm / stair.riser_count) * MM_TO_M : wMm * MM_TO_M;
-    const stepD = stepAlongX ? dMm * MM_TO_M : (dMm / stair.riser_count) * MM_TO_M;
+    const stepW = longAlongX ? (wMm / risers) * MM_TO_M : wMm * MM_TO_M;
+    const stepD = longAlongX ? dMm * MM_TO_M : (dMm / risers) * MM_TO_M;
     const stepMesh = new THREE.Mesh(new THREE.BoxGeometry(stepW, stepH, stepD), mats.stair);
-    const cxMm = stepAlongX ? x0 + ((i + 0.5) * wMm) / stair.riser_count : (x0 + x1) / 2;
-    const cyMm = stepAlongX ? (y0 + y1) / 2 : y0 + ((i + 0.5) * dMm) / stair.riser_count;
+    const cxMm = longAlongX ? x0 + ((i + 0.5) * wMm) / risers : (x0 + x1) / 2;
+    const cyMm = longAlongX ? (y0 + y1) / 2 : y0 + ((i + 0.5) * dMm) / risers;
     stepMesh.position.copy(modelToThree(cxMm, cyMm, baseElevMm + (stepH / MM_TO_M) / 2));
     stepMesh.castShadow = true;
     stepMesh.receiveShadow = true;
@@ -565,12 +728,31 @@ export function buildBuildingScene(model: BuildingModel): BuiltBuildingScene {
       const shape = makeRoomShape(room);
       const extrude = new THREE.ExtrudeGeometry(shape, { depth: slabM, bevelEnabled: false });
       extrude.rotateX(-Math.PI / 2);
-      const slabMesh = new THREE.Mesh(extrude, floorMaterialForRoom(room, mats));
+      const slabMesh = new THREE.Mesh(extrude, [floorMaterialForRoom(room, mats), mats.slab]);
       slabMesh.name = `room_${room.id}`;
-      // Top surface of extruded room sits exactly at floor.elevation_mm!
+      // Top surface of extruded room sits exactly at floor.elevation_mm; vertical edge uses neutral fascia!
       slabMesh.position.y = floor.elevation_mm * MM_TO_M - slabM;
       slabMesh.receiveShadow = true;
       fg.add(slabMesh);
+
+      // Charcoal basalt plinth base under enclosed ground-floor rooms (0 .. floor0.elevation_mm)
+      if (
+        floor.index === 0 &&
+        floor.elevation_mm > 50 &&
+        !room.is_exterior &&
+        room.room_type !== "courtyard" &&
+        room.room_type !== "parking"
+      ) {
+        const plinthH = floor.elevation_mm * MM_TO_M;
+        const plinthGeo = new THREE.ExtrudeGeometry(shape, { depth: plinthH, bevelEnabled: false });
+        plinthGeo.rotateX(-Math.PI / 2);
+        const plinthMesh = new THREE.Mesh(plinthGeo, mats.plinth);
+        plinthMesh.name = `plinth_${room.id}`;
+        plinthMesh.position.y = 0;
+        plinthMesh.receiveShadow = true;
+        plinthMesh.castShadow = true;
+        fg.add(plinthMesh);
+      }
     }
 
     const wallById = new Map<string, Wall>();
@@ -646,24 +828,74 @@ export function buildBuildingScene(model: BuildingModel): BuiltBuildingScene {
     targetFloorGroup.add(buildStairGroup(stair, model, mats));
   }
 
-  // 4. Roof slab + parapet rim over top floor (toggleable for interior cutaway!)
+  // 4. Closed Building Envelope: for EVERY floor, cover union(enclosed_f) - union(all_slabs_above)!
+  //    Keeps courtyards, parking bays, and balconies intentionally open; zero coplanar duplicate faces.
+  const OPEN_EXT_TYPES = new Set(["courtyard", "parking", "balcony"]);
   const roofGroup = new THREE.Group();
   roofGroup.name = "roof";
+  const roofPatches: RoofPatch[] = [];
+  const floorByIndex = new Map<number, Floor>();
+  for (const f of sortedFloors) floorByIndex.set(f.index, f);
   const topFloor = sortedFloors[sortedFloors.length - 1];
-  const roofBaseMm = topFloor.elevation_mm + topFloor.floor_to_floor_height_mm - topFloor.slab_thickness_mm;
-  const roofThickM = topFloor.slab_thickness_mm * MM_TO_M;
 
-  for (const room of topFloor.rooms ?? []) {
-    if (room.is_exterior) continue;
-    const shape = makeRoomShape(room);
-    const geo = new THREE.ExtrudeGeometry(shape, { depth: roofThickM, bevelEnabled: false });
-    geo.rotateX(-Math.PI / 2);
-    const rMesh = new THREE.Mesh(geo, mats.roof);
-    rMesh.position.y = roofBaseMm * MM_TO_M;
-    rMesh.castShadow = true;
-    rMesh.receiveShadow = true;
-    roofGroup.add(rMesh);
+  for (const floor of sortedFloors) {
+    const includes = (floor.rooms ?? [])
+      .filter((r) => !r.is_exterior && !OPEN_EXT_TYPES.has(r.room_type))
+      .map((r) => ({ id: r.id, poly: r.polygon }));
+    const above = floorByIndex.get(floor.index + 1);
+    const excludes = above ? (above.rooms ?? []).map((r) => r.polygon) : [];
+    const roofTopMm = floor.elevation_mm + floor.floor_to_floor_height_mm;
+    const roofThickM = floor.slab_thickness_mm * MM_TO_M;
+    const patches = subtractPolygonsToRects(includes, excludes);
+
+    for (const p of patches) {
+      const rwM = (p.rect.x1 - p.rect.x0) * MM_TO_M;
+      const rdM = (p.rect.y1 - p.rect.y0) * MM_TO_M;
+      if (rwM < 0.01 || rdM < 0.01) continue;
+      roofPatches.push({
+        floor_index: floor.index,
+        elevation_mm: roofTopMm,
+        slab_thickness_mm: floor.slab_thickness_mm,
+        rect: p.rect,
+        is_top_floor: floor.index === topFloor.index,
+        source_room_ids: p.sourceIds,
+      });
+      const rMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(rwM, roofThickM, rdM),
+        [mats.slab, mats.slab, mats.roof, mats.slab, mats.slab, mats.slab],
+      );
+      rMesh.name = `roof_f${floor.index}_${roofPatches.length}`;
+      rMesh.position.copy(
+        modelToThree(
+          (p.rect.x0 + p.rect.x1) / 2,
+          (p.rect.y0 + p.rect.y1) / 2,
+          roofTopMm - floor.slab_thickness_mm / 2,
+        ),
+      );
+      rMesh.castShadow = true;
+      rMesh.receiveShadow = true;
+      roofGroup.add(rMesh);
+
+      // Subtle projecting fascia drip overhang / slab eyebrow for crisp architectural depth!
+      const drip = new THREE.Mesh(
+        new THREE.BoxGeometry(rwM + 0.14, 0.055, rdM + 0.14),
+        mats.coping,
+      );
+      drip.position.copy(
+        modelToThree(
+          (p.rect.x0 + p.rect.x1) / 2,
+          (p.rect.y0 + p.rect.y1) / 2,
+          roofTopMm - floor.slab_thickness_mm - 20,
+        ),
+      );
+      drip.castShadow = true;
+      drip.receiveShadow = true;
+      roofGroup.add(drip);
+    }
   }
+
+  const roofBaseMm = topFloor.elevation_mm + topFloor.floor_to_floor_height_mm - topFloor.slab_thickness_mm;
+  // Parapet rim + stone coping cap over top-floor exterior walls
   for (const wall of topFloor.walls ?? []) {
     if (wall.kind !== "exterior") continue;
     const { lengthMm, ux, uy, yawRad } = makeWallBasis(wall);
@@ -682,6 +914,22 @@ export function buildBuildingScene(model: BuildingModel): BuiltBuildingScene {
       wall.thickness_mm,
       mats.parapet,
       `parapet_${wall.id}`,
+      true,
+    );
+    addWallBox(
+      roofGroup,
+      wall,
+      ux,
+      uy,
+      yawRad,
+      roofBaseMm + topFloor.slab_thickness_mm + 850,
+      0,
+      lengthMm,
+      0,
+      65,
+      wall.thickness_mm + 50,
+      mats.coping,
+      `coping_${wall.id}`,
       true,
     );
   }
@@ -716,6 +964,7 @@ export function buildBuildingScene(model: BuildingModel): BuiltBuildingScene {
   return {
     root,
     roofGroup,
+    roofPatches,
     floorGroups,
     materials: mats,
     metadata: {

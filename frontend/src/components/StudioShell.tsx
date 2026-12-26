@@ -31,6 +31,9 @@ interface StudioShellProps {
   inspector?: ReactNode;
   activeFloorIndex?: number;
   extraExportItems?: ReactNode;
+  projectTitleOverride?: string;
+  onSaveOverride?: () => Promise<void> | void;
+  onExportOverride?: () => Promise<void> | void;
   children: ReactNode;
 }
 
@@ -50,6 +53,9 @@ export function StudioShell({
   inspector,
   activeFloorIndex = 0,
   extraExportItems,
+  projectTitleOverride,
+  onSaveOverride,
+  onExportOverride,
   children,
 }: StudioShellProps) {
   const pathname = usePathname();
@@ -73,6 +79,7 @@ export function StudioShell({
     loadSavedProjectIntoStudio,
     refreshSavedProjects,
     refreshBackendValidationAndCost,
+    resetSessionState,
   } = useStudio();
 
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
@@ -107,6 +114,10 @@ export function StudioShell({
 
   const handleSaveCloud = async () => {
     closeMenus();
+    if (onSaveOverride) {
+      await onSaveOverride();
+      return;
+    }
     try {
       const saved = await saveActiveToProject();
       if (!saved) {
@@ -123,8 +134,8 @@ export function StudioShell({
   const handleLogout = async () => {
     closeMenus();
     await fetch(`${API_BASE}/api/auth/logout`, { method: "POST", credentials: "include" });
-    await refreshSavedProjects();
-    showToast("Signed out.");
+    resetSessionState();
+    showToast("Signed out and cleared local session.");
     router.push("/login");
   };
 
@@ -152,7 +163,7 @@ export function StudioShell({
               }}
               aria-expanded={projectMenuOpen}
             >
-              <span>{state.projectName}</span>
+              <span>{projectTitleOverride ?? state.projectName}</span>
               <ChevronDownIcon size={15} />
             </button>
 
@@ -275,6 +286,11 @@ export function StudioShell({
               className="btn-export"
               disabled={busyExport}
               onClick={() => {
+                if (onExportOverride) {
+                  closeMenus();
+                  void onExportOverride();
+                  return;
+                }
                 setExportMenuOpen((v) => !v);
                 setProjectMenuOpen(false);
                 setGearMenuOpen(false);

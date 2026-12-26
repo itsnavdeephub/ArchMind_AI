@@ -10,7 +10,16 @@ import {
   type LiveWeatherDto,
   type SiteContextDto,
 } from "../lib/studioApi";
-import { countBedrooms, mm2ToSqFt, mmToFt, mmToM } from "../lib/studioModels";
+import {
+  areaSummary,
+  formatLength,
+  measurePolygonMm,
+  mmToUnit,
+  UNIT_LABEL,
+  unitToMm,
+  type PlotLengthUnit,
+} from "../lib/plotUnits";
+import { countBedrooms } from "../lib/studioModels";
 import type { BuildingModel, PlotSide } from "../types/building";
 import type { MapLayerKind, MapToolKind } from "./LeafletSiteMap";
 import {
@@ -73,29 +82,6 @@ function polarToXY(azimuthDeg: number, altitudeDeg: number, rMax: number) {
   return { x: r * Math.sin(rad), y: -r * Math.cos(rad) };
 }
 
-function polygonBoundsAndAreaMm(pts: Array<[number, number]>) {
-  if (pts.length < 3) return null;
-  const lat0 = pts.reduce((s, p) => s + p[0], 0) / pts.length;
-  const mPerDegLat = 111_320;
-  const mPerDegLon = 111_320 * Math.cos((lat0 * Math.PI) / 180);
-  const xy = pts.map(([la, lo]) => [lo * mPerDegLon, la * mPerDegLat]);
-  let area = 0;
-  for (let i = 0; i < xy.length; i++) {
-    const a = xy[i];
-    const b = xy[(i + 1) % xy.length];
-    area += a[0] * b[1] - b[0] * a[1];
-  }
-  const areaM2 = Math.abs(area) / 2;
-  const xs = xy.map((p) => p[0]);
-  const ys = xy.map((p) => p[1]);
-  return {
-    areaM2,
-    areaSqFt: Math.round(areaM2 * 10.7639),
-    widthMm: Math.max(3000, Math.round((Math.max(...xs) - Math.min(...xs)) * 1000)),
-    depthMm: Math.max(3000, Math.round((Math.max(...ys) - Math.min(...ys)) * 1000)),
-  };
-}
-
 const ROAD_ORDER: PlotSide[] = ["south", "west", "north", "east"];
 
 export function SiteWorkspace() {
@@ -111,6 +97,7 @@ export function SiteWorkspace() {
 
   const [mapLayer, setMapLayer] = useState<MapLayerKind>("satellite");
   const [mapTool, setMapTool] = useState<MapToolKind>("pin");
+  const [plotUnit, setPlotUnit] = useState<PlotLengthUnit>("ft");
   const [searchInput, setSearchInput] = useState(state.locationLabel);
   const [candidates, setCandidates] = useState<GeocodeCandidateDto[]>([]);
   const [geocoding, setGeocoding] = useState(false);
@@ -197,11 +184,11 @@ export function SiteWorkspace() {
   const roadSide = activeModel.plot.road_side;
   const widthMmNum = Math.max(3000, Number.parseInt(surveyWidthMm, 10) || activeModel.plot.width_mm);
   const depthMmNum = Math.max(3000, Number.parseInt(surveyDepthMm, 10) || activeModel.plot.depth_mm);
-  const areaSqFt = Math.round(mm2ToSqFt(widthMmNum * depthMmNum));
+  const areaInfo = useMemo(() => areaSummary(widthMmNum, depthMmNum), [widthMmNum, depthMmNum]);
   const latNum = Number.parseFloat(state.lat) || 30.901;
   const lonNum = Number.parseFloat(state.lon) || 75.8573;
 
-  const drawnMetrics = useMemo(() => polygonBoundsAndAreaMm(drawnPoints), [drawnPoints]);
+  const drawnMetrics = useMemo(() => measurePolygonMm(drawnPoints), [drawnPoints]);
 
   // Step 1: Real property geocoding with candidate list (up to 5 results)
   const handleGeocode = async (e: React.FormEvent) => {
@@ -316,12 +303,22 @@ export function SiteWorkspace() {
     setInfoMsg(null);
     setGenerating(true);
     try {
+      const extraRoomTypes: Array<"courtyard" | "puja" | "study" | "balcony" | "utility"> = [];
+      for (const item of state.mustHaves) {
+        const low = item.toLowerCase();
+        if (low.includes("courtyard") && !extraRoomTypes.includes("courtyard")) extraRoomTypes.push("courtyard");
+        if ((low.includes("puja") || low.includes("pooja")) && !extraRoomTypes.includes("puja")) extraRoomTypes.push("puja");
+        if ((low.includes("study") || low.includes("office")) && !extraRoomTypes.includes("study")) extraRoomTypes.push("study");
+        if (low.includes("balcony") && !extraRoomTypes.includes("balcony")) extraRoomTypes.push("balcony");
+        if (low.includes("utility") && !extraRoomTypes.includes("utility")) extraRoomTypes.push("utility");
+      }
+      const normNorth = (((Number.parseFloat(northDeg) || 0) % 360) + 360) % 360;
       const res = await runLayoutSolver({
         project_name: state.projectName,
         plot_width_mm: widthMmNum,
         plot_depth_mm: depthMmNum,
         road_side: targetRoad,
-        north_direction_deg: Number.parseFloat(northDeg) || 0,
+        north_direction_deg: normNorth,
         max_floors: Math.min(2, Math.max(1, activeModel.floors.length)),
         bedrooms: Math.max(1, countBedrooms(activeModel)),
         bathrooms: 2,
@@ -330,6 +327,7 @@ export function SiteWorkspace() {
         accessible_ground_floor: state.mustHaves.some((f) => f.toLowerCase().includes("step-free")),
         vastu_preference: "moderate",
         style: state.styleKey,
+        extra_room_types: extraRoomTypes,
         num_layouts: 3,
         max_total_seconds: 25,
         location_label: state.locationLabel,
@@ -444,24 +442,50 @@ export function SiteWorkspace() {
         )}
       </div>
 
-      {/* Step 4: Verified survey dimensions */}
-      <div className="inspector-section">
+      {/* Step 4: Verified survey dimensions (enter in ft, m, yd/gaj, or mm — stored in exact mm) */}
+      <div className="inspector-section" style={{ gap: 7 }}>
         <div className="card-head">
           <h3 className="inspector-section-title">Survey dimensions</h3>
           <button type="button" className="btn btn-sm btn-ghost" style={{ color: "var(--accent)" }} onClick={() => setEditingSurvey((v) => !v)}>
-            {editingSurvey ? "Done" : "Edit mm"}
+            {editingSurvey ? "Done" : `Edit ${UNIT_LABEL[plotUnit]}`}
           </button>
+        </div>
+
+        <div className="segmented-abc" role="group" aria-label="Plot measurement unit" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
+          {(["ft", "m", "yd", "mm"] as PlotLengthUnit[]).map((u) => (
+            <button key={u} type="button" className={plotUnit === u ? "active" : ""} style={{ fontSize: "0.72rem", padding: "4px 2px" }} onClick={() => setPlotUnit(u)}>
+              {u === "yd" ? "yd/gaj" : u}
+            </button>
+          ))}
         </div>
 
         {editingSurvey ? (
           <div className="field-grid">
             <label className="field-label">
-              Width (mm)
-              <input type="number" min={3000} value={surveyWidthMm} onChange={(e) => setSurveyWidthMm(e.target.value)} />
+              Frontage ({UNIT_LABEL[plotUnit]})
+              <input
+                type="number"
+                step={plotUnit === "mm" ? 100 : plotUnit === "m" ? 0.1 : 0.5}
+                min={plotUnit === "mm" ? 3000 : plotUnit === "m" ? 3 : plotUnit === "yd" ? 3.3 : 10}
+                value={plotUnit === "mm" ? widthMmNum : Number(mmToUnit(widthMmNum, plotUnit).toFixed(plotUnit === "m" ? 2 : 1))}
+                onChange={(e) => {
+                  const v = Number.parseFloat(e.target.value);
+                  if (Number.isFinite(v) && v > 0) setSurveyWidthMm(String(unitToMm(v, plotUnit)));
+                }}
+              />
             </label>
             <label className="field-label">
-              Depth (mm)
-              <input type="number" min={3000} value={surveyDepthMm} onChange={(e) => setSurveyDepthMm(e.target.value)} />
+              Depth ({UNIT_LABEL[plotUnit]})
+              <input
+                type="number"
+                step={plotUnit === "mm" ? 100 : plotUnit === "m" ? 0.1 : 0.5}
+                min={plotUnit === "mm" ? 3000 : plotUnit === "m" ? 3 : plotUnit === "yd" ? 3.3 : 10}
+                value={plotUnit === "mm" ? depthMmNum : Number(mmToUnit(depthMmNum, plotUnit).toFixed(plotUnit === "m" ? 2 : 1))}
+                onChange={(e) => {
+                  const v = Number.parseFloat(e.target.value);
+                  if (Number.isFinite(v) && v > 0) setSurveyDepthMm(String(unitToMm(v, plotUnit)));
+                }}
+              />
             </label>
             <label className="field-label">
               True North (°)
@@ -484,15 +508,19 @@ export function SiteWorkspace() {
           <div className="kv-list">
             <div className="kv-row">
               <span className="kv-key">Frontage</span>
-              <span className="kv-val">{Math.round(Number(mmToFt(widthMmNum)))} ft · {mmToM(widthMmNum)} m</span>
+              <span className="kv-val">{formatLength(widthMmNum, plotUnit)} ({formatLength(widthMmNum, plotUnit === "m" ? "ft" : "m")})</span>
             </div>
             <div className="kv-row">
               <span className="kv-key">Depth</span>
-              <span className="kv-val">{Math.round(Number(mmToFt(depthMmNum)))} ft · {mmToM(depthMmNum)} m</span>
+              <span className="kv-val">{formatLength(depthMmNum, plotUnit)} ({formatLength(depthMmNum, plotUnit === "m" ? "ft" : "m")})</span>
             </div>
             <div className="kv-row">
-              <span className="kv-key">Survey area</span>
-              <span className="kv-val">{areaSqFt.toLocaleString("en-IN")} sq ft</span>
+              <span className="kv-key">Plot area</span>
+              <span className="kv-val">{areaInfo.areaSqFt.toLocaleString("en-IN")} sq ft · {areaInfo.areaSqYd} sq yd</span>
+            </div>
+            <div className="kv-row">
+              <span className="kv-key">Local / metric</span>
+              <span className="kv-val">{areaInfo.areaMarla} marla · {areaInfo.areaM2} m²</span>
             </div>
             <div className="kv-row">
               <span className="kv-key">Coordinates</span>
@@ -577,6 +605,7 @@ export function SiteWorkspace() {
           siteContext={siteContext}
           plotWidthMm={widthMmNum}
           plotDepthMm={depthMmNum}
+          unit={plotUnit}
           onPinMove={(newLat, newLon) => updateState({ lat: String(newLat), lon: String(newLon) })}
           onAddPolygonPoint={(la, lo) => setDrawnPoints((prev) => [...prev, [la, lo]])}
           onMapReady={(zi, zo) => {
@@ -647,8 +676,10 @@ export function SiteWorkspace() {
           <div style={{ position: "absolute", bottom: 72, left: "50%", transform: "translateX(-50%)", zIndex: 450, display: "flex", alignItems: "center", gap: 8, background: "rgba(255,255,255,0.95)", border: "1px solid var(--line)", borderRadius: 999, padding: "5px 12px", boxShadow: "var(--shadow-soft)", fontSize: "0.78rem" }}>
             <span>
               {drawnPoints.length === 0
-                ? "Click map corners to draw plot outline (reference only)"
-                : `${drawnPoints.length} pt(s)` + (drawnMetrics ? ` · ~${drawnMetrics.areaSqFt.toLocaleString("en-IN")} sq ft (${(drawnMetrics.widthMm / 1000).toFixed(1)} × ${(drawnMetrics.depthMm / 1000).toFixed(1)} m)` : "")}
+                ? `Click map corners to measure plot in ${UNIT_LABEL[plotUnit]} (reference only)`
+                : drawnPoints.length >= 3 && drawnMetrics
+                  ? `~${formatLength(drawnMetrics.widthMm, plotUnit)} × ${formatLength(drawnMetrics.depthMm, plotUnit)} · ${drawnMetrics.areaSqFt.toLocaleString("en-IN")} sq ft · ${drawnMetrics.areaSqYd} sq yd · ${drawnMetrics.areaMarla} marla`
+                  : `${drawnPoints.length} pt(s)` + (drawnMetrics ? ` · edge ${formatLength(drawnMetrics.widthMm, plotUnit)}` : "")}
             </span>
             {drawnPoints.length > 0 && (
               <>
@@ -656,7 +687,7 @@ export function SiteWorkspace() {
                 <button type="button" className="btn btn-sm" onClick={() => setDrawnPoints([])}>Clear</button>
               </>
             )}
-            {drawnMetrics && (
+            {drawnPoints.length >= 3 && drawnMetrics && (
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
@@ -664,10 +695,10 @@ export function SiteWorkspace() {
                   setSurveyWidthMm(String(drawnMetrics.widthMm));
                   setSurveyDepthMm(String(drawnMetrics.depthMm));
                   setEditingSurvey(true);
-                  setInfoMsg("Copied approximate drawn dimensions into Survey editor — confirm with licensed surveyor!");
+                  setInfoMsg(`Copied ~${formatLength(drawnMetrics.widthMm, plotUnit)} × ${formatLength(drawnMetrics.depthMm, plotUnit)} (${drawnMetrics.areaSqYd} sq yd / ${drawnMetrics.areaMarla} marla) — confirm with licensed surveyor!`);
                 }}
               >
-                Copy to survey
+                Use map measurements
               </button>
             )}
           </div>

@@ -16,11 +16,11 @@ from archmind.rules.schemas import BylawRuleSet, RuleStatus
 from archmind.site.schemas import WindRecord
 from archmind.site.solar import bearing_to_sector, compute_site_sun_report
 from archmind.solver.scoring import VASTU_ZONES, compass_sector
+from archmind.validation import find_furniture_collisions
 from archmind.validation.geometry import (
     furniture_footprint,
     polygon_area_mm2,
     polygon_contains_polygon,
-    polygons_overlap_positive_area,
     to_polygon,
     wall_length_sq,
 )
@@ -481,22 +481,18 @@ def evaluate_furniture_clearance(model: BuildingModel) -> DimensionReport:
                         element_ids=[item.id, item.room_id],
                     )
                 )
-        for i in range(len(fps)):
-            for j in range(i + 1, len(fps)):
-                ia, fa = fps[i]
-                ib, fb = fps[j]
-                if polygons_overlap_positive_area(fa, fb):
-                    overlaps += 1
-                    score = max(0, score - 20)
-                    findings.append(
-                        IntelligenceFinding(
-                            severity="critical",
-                            code="FURNITURE_OVERLAP",
-                            title=f"{ia.label} overlaps {ib.label}",
-                            message=f"F{floor.index} furniture pieces collide inside room.",
-                            element_ids=[ia.id, ib.id],
-                        )
-                    )
+        for fa_id, fb_id, label_a, label_b in find_furniture_collisions(floor):
+            overlaps += 1
+            score = max(0, score - 20)
+            findings.append(
+                IntelligenceFinding(
+                    severity="critical",
+                    code="FURNITURE_OVERLAP",
+                    title=f"{label_a} overlaps {label_b}",
+                    message=f"F{floor.index} furniture pieces collide inside room.",
+                    element_ids=[fa_id, fb_id],
+                )
+            )
 
         # Check gross aisle clearance proxy between furniture centers vs room width
         wall_by_id = {w.id: w for w in floor.walls}

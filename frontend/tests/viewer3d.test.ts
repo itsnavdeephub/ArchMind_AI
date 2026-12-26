@@ -8,7 +8,10 @@ import compact1bhk from "../../fixtures/compact_1bhk_single_floor.json" with { t
 import family3bhk from "../../fixtures/family_3bhk_two_floor.json" with { type: "json" };
 import courtyardL from "../../fixtures/courtyard_l_shape_two_floor.json" with { type: "json" };
 import type { BuildingModel } from "../src/types/building.ts";
+import { computeCameraPreset } from "../src/three/cameraPresets.ts";
+import { buildExteriorDecor } from "../src/three/exteriorBuilder.ts";
 import { exportObjectToGltf } from "../src/three/exportGltf.ts";
+import { subtractPolygonsToRects } from "../src/three/polygonOps.ts";
 import { buildBuildingScene, MM_TO_M } from "../src/three/sceneBuilder.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -199,6 +202,105 @@ test("glTF 2.0 JSON and binary GLB exports produce valid outputs", async () => {
     const magic = Buffer.from(glb.slice(0, 4)).toString("ascii");
     assert.equal(magic, "glTF");
   } finally {
+    built.dispose();
+  }
+});
+
+test("closed envelope leaves zero unintended roof holes across fixtures and irregular L-shape", () => {
+  for (const { filename, model } of FIXTURES) {
+    const built = buildBuildingScene(model);
+    try {
+      // Every floor with enclosed rooms has exact roof patches covering uncovered enclosed area
+      assert.ok(built.roofPatches.length >= 1, `${filename}: expected roof patches`);
+      if (filename === "courtyard_l_shape_two_floor.json") {
+        // Must include intermediate floor-0 roof patches over bed1/bath1/utility & living L-wing
+        assert.ok(built.roofPatches.some((p) => p.floor_index === 0), "Expected intermediate roof over floor 0");
+      }
+      if (filename === "family_3bhk_two_floor.json") {
+        assert.ok(built.roofPatches.some((p) => p.floor_index === 0), "Expected intermediate roof over floor 0");
+      }
+      // Verify 100% of enclosed floor-0 grid samples are covered either by floor 1 OR by a roofPatch
+      const f0 = model.floors.find((f) => f.index === 0)!;
+      const f1 = model.floors.find((f) => f.index === 1);
+      const OPEN = new Set(["courtyard", "parking", "balcony"]);
+      const enc0 = (f0.rooms ?? []).filter((r) => !r.is_exterior && !OPEN.has(r.room_type));
+      const inPoly = (x: number, y: number, poly: Array<{ x: number; y: number }>) => {
+        let inside = false;
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+          const xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+          if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi) inside = !inside;
+        }
+        return inside;
+      };
+      let uncovered = 0;
+      for (let x = 100; x < model.plot.width_mm; x += 250) {
+        for (let y = 100; y < model.plot.depth_mm; y += 250) {
+          if (!enc0.some((r) => inPoly(x, y, r.polygon))) continue;
+          const coveredAbove = f1 ? (f1.rooms ?? []).some((r) => inPoly(x, y, r.polygon)) : false;
+          const coveredRoof = built.roofPatches.some(
+            (p) => p.floor_index === 0 && x >= p.rect.x0 && x <= p.rect.x1 && y >= p.rect.y0 && y <= p.rect.y1,
+          );
+          if (!coveredAbove && !coveredRoof) uncovered++;
+        }
+      }
+      assert.equal(uncovered, 0, `${filename}: found ${uncovered} uncovered enclosed floor-0 sample(s)`);
+    } finally {
+      built.dispose();
+    }
+  }
+
+  // Irregular U/courtyard footprint hole subtraction
+  const patches = subtractPolygonsToRects(
+    [{ id: "main", poly: [{ x: 0, y: 0 }, { x: 10000, y: 0 }, { x: 10000, y: 10000 }, { x: 0, y: 10000 }] }],
+    [[{ x: 3000, y: 3000 }, { x: 7000, y: 3000 }, { x: 7000, y: 7000 }, { x: 3000, y: 7000 }]],
+  );
+  const totalArea = patches.reduce((s, p) => s + (p.rect.x1 - p.rect.x0) * (p.rect.y1 - p.rect.y0), 0);
+  assert.equal(totalArea, 84_000_000, "100 m2 minus 16 m2 courtyard hole must equal 84 m2 exactly");
+});
+
+test("street camera faces actual plot.road_side on all 4 cardinal orientations", () => {
+  const base = family3bhk as BuildingModel;
+  const cx = (base.plot.width_mm / 2) * MM_TO_M;
+  const cz = -(base.plot.depth_mm / 2) * MM_TO_M;
+  for (const side of ["east", "west", "north", "south"] as const) {
+    const m: BuildingModel = { ...base, plot: { ...base.plot, road_side: side } };
+    const pose = computeCameraPreset(m, 7.2, "front", null);
+    assert.equal(pose.fov, 40);
+    assert.ok(Math.abs(pose.position.y - 1.6) < 1e-6, `Expected 1.6m street eye height on ${side}`);
+    if (side === "east") assert.ok(pose.position.x > cx, "east camera must be +X");
+    if (side === "west") assert.ok(pose.position.x < cx, "west camera must be -X");
+    if (side === "north") assert.ok(pose.position.z < cz, "north camera must be -Z");
+    if (side === "south") assert.ok(pose.position.z > cz, "south camera must be +Z");
+  }
+});
+
+test("exported glTF includes attached exterior_decor with zero unsupported bases", async () => {
+  const rawPlan = execFileSync(
+    PYTHON,
+    [
+      "-c",
+      `import json, sys; from pathlib import Path; sys.path.insert(0, "backend/src"); from archmind.exterior import ExteriorDesignRequest, design_exterior; m = json.loads(Path("fixtures/courtyard_l_shape_two_floor.json").read_text()); print(design_exterior(ExteriorDesignRequest(model=m, facade_style="indian_contemporary")).model_dump_json())`,
+    ],
+    { cwd: REPO_ROOT, encoding: "utf-8" },
+  );
+  const plan = JSON.parse(rawPlan);
+  const built = buildBuildingScene(courtyardL as BuildingModel);
+  const ext = buildExteriorDecor(plan, false, built.roofPatches, false);
+  built.root.add(ext.group);
+  try {
+    assert.equal(ext.unsupportedCount, 0, "Expected zero unsupported planters/pergola posts");
+    const gltf = (await exportObjectToGltf(built.root, {
+      binary: false,
+      onlyVisible: false,
+    })) as { nodes?: Array<{ name?: string }> };
+    const names = new Set((gltf.nodes ?? []).map((n) => n.name));
+    assert.ok(names.has("exterior_decor"), "glTF export must contain exterior_decor");
+    assert.ok(names.has("entrance_gate"), "glTF export must contain entrance_gate");
+    assert.ok(names.has("terrace_pergola"), "glTF export must contain terrace_pergola");
+    assert.ok(names.has("planter_1"), "glTF export must contain seated planter_1");
+  } finally {
+    ext.group.parent?.remove(ext.group);
+    ext.dispose();
     built.dispose();
   }
 });

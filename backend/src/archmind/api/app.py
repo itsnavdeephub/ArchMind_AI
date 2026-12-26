@@ -9,6 +9,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from pathlib import Path
 
+from archmind.api.cycles_routes import create_cycles_router
+from archmind.api.pipeline_routes import create_pipeline_router
 from archmind.api.platform_routes import DEFAULT_DB_PATH, create_platform_router
 from archmind.api.site_routes import create_site_router
 from archmind.api.studio_routes import create_studio_router
@@ -148,6 +150,8 @@ def create_app(
     app.include_router(create_site_router(db=shared_db))
     app.include_router(create_platform_router(db=shared_db))
     app.include_router(create_studio_router())
+    app.include_router(create_pipeline_router())
+    app.include_router(create_cycles_router())
     return app
 
 

@@ -110,28 +110,44 @@ def _make_building(
     total_units = 0
     occupants = 0
     if kind == "apartment_block":
-        net_floor_sqm = fp_sqm * 0.80  # 20% core/circulation allowance
-        u3 = max(1, int(net_floor_sqm // 260))
-        u2 = max(1, int((net_floor_sqm - u3 * 145) // 105)) if net_floor_sqm > 170 else 1
-        unit_mix = [
-            UnitMixEntry(label="2BHK", units_per_floor=u2, approx_area_sqm=105.0, occupants_per_unit=4.0),
-            UnitMixEntry(label="3BHK", units_per_floor=u3, approx_area_sqm=145.0, occupants_per_unit=5.0),
-        ]
-        total_units = (u2 + u3) * hab_floors
-        occupants = int(round((u2 * 4.0 + u3 * 5.0) * hab_floors))
+        net_floor_sqm = round(fp_sqm * 0.80, 1)  # 20% core/circulation allowance
+        if net_floor_sqm >= 250.0:
+            u3 = max(1, int(net_floor_sqm // 260))
+            rem = max(0.0, net_floor_sqm - u3 * 145.0)
+            u2 = int(rem // 105.0)
+            if u2 > 0:
+                unit_mix.append(UnitMixEntry(label="2BHK", units_per_floor=u2, approx_area_sqm=105.0, occupants_per_unit=4.0))
+            unit_mix.append(UnitMixEntry(label="3BHK", units_per_floor=u3, approx_area_sqm=145.0, occupants_per_unit=5.0))
+        elif net_floor_sqm >= 105.0:
+            u2 = max(1, int(net_floor_sqm // 105.0))
+            unit_mix.append(UnitMixEntry(label="2BHK", units_per_floor=u2, approx_area_sqm=105.0, occupants_per_unit=4.0))
+        else:
+            unit_mix.append(UnitMixEntry(label="1BHK / Studio", units_per_floor=1, approx_area_sqm=max(25.0, net_floor_sqm), occupants_per_unit=2.5))
+        total_units = sum(u.units_per_floor for u in unit_mix) * hab_floors
+        occupants = int(round(sum(u.units_per_floor * u.occupants_per_unit for u in unit_mix) * hab_floors))
     elif kind == "commercial_block":
-        suites = max(2, int((fp_sqm * 0.78) // 120))
-        unit_mix = [
-            UnitMixEntry(label="Office / Retail Suite", units_per_floor=suites, approx_area_sqm=120.0, occupants_per_unit=10.0),
-        ]
-        total_units = suites * hab_floors
-        occupants = int(round(suites * 10.0 * hab_floors))
+        net_floor_sqm = round(fp_sqm * 0.78, 1)
+        if net_floor_sqm >= 120.0:
+            suites = max(1, int(net_floor_sqm // 120.0))
+            unit_mix = [
+                UnitMixEntry(label="Office / Retail Suite", units_per_floor=suites, approx_area_sqm=120.0, occupants_per_unit=10.0),
+            ]
+        else:
+            unit_mix = [
+                UnitMixEntry(label="Compact Retail / Office", units_per_floor=1, approx_area_sqm=max(25.0, net_floor_sqm), occupants_per_unit=6.0),
+            ]
+        total_units = sum(u.units_per_floor for u in unit_mix) * hab_floors
+        occupants = int(round(sum(u.units_per_floor * u.occupants_per_unit for u in unit_mix) * hab_floors))
     elif kind == "mixed_use_block":
-        retail = max(1, int((fp_sqm * 0.75) // 140))
-        apts = max(1, int((fp_sqm * 0.78) // 125))
+        net_floor_sqm = round(fp_sqm * 0.78, 1)
+        retail_area = min(130.0, max(25.0, net_floor_sqm))
+        retail = max(1, int(net_floor_sqm // retail_area)) if net_floor_sqm >= 60.0 else 1
+        apt_area = min(125.0, max(35.0, net_floor_sqm))
+        apts = max(1, int(net_floor_sqm // apt_area)) if net_floor_sqm >= 60.0 else 1
+        # Mixed-use stacks retail on ground/podium and apartments on upper floors (never side-by-side exceeding 1 floor!)
         unit_mix = [
-            UnitMixEntry(label="Ground Retail", units_per_floor=retail, approx_area_sqm=130.0, occupants_per_unit=8.0),
-            UnitMixEntry(label="Apartment (2/3BHK)", units_per_floor=apts, approx_area_sqm=125.0, occupants_per_unit=4.5),
+            UnitMixEntry(label="Ground Retail (Floor 0)", units_per_floor=retail, approx_area_sqm=round(retail_area, 1), occupants_per_unit=8.0),
+            UnitMixEntry(label="Upper Apt (2/3BHK)", units_per_floor=apts, approx_area_sqm=round(apt_area, 1), occupants_per_unit=4.5),
         ]
         total_units = retail + apts * max(1, hab_floors - 1)
         occupants = int(round(retail * 8.0 + apts * 4.5 * max(1, hab_floors - 1)))
@@ -154,19 +170,37 @@ def _make_building(
     )
 
 
+def _road_segment_rects(road: SiteRoadSegment) -> list[Rect]:
+    """Convert an axis-aligned road polyline into exact carriageway Rect strips."""
+    hw = road.width_mm // 2
+    rects: list[Rect] = []
+    pts = road.centerline_mm
+    for i in range(len(pts) - 1):
+        a, b = pts[i], pts[i + 1]
+        x0, x1 = min(a.x, b.x), max(a.x, b.x)
+        y0, y1 = min(a.y, b.y), max(a.y, b.y)
+        if x1 - x0 >= y1 - y0:
+            rects.append((x0, y0 - hw, x1, y1 + hw))
+        else:
+            rects.append((x0 - hw, y0, x1 + hw, y1))
+    return rects
+
+
 def generate_site_development(req: SiteDevGenerateRequest) -> SiteDevResponse:
-    """Generate a connected, non-overlapping masterplan for a housing society or commercial campus."""
+    """Generate a collision-free masterplan reserving road corridors BEFORE placing buildings."""
     w = req.width_mm
     d = req.depth_mm
     dev = req.development_type
     site_id = _slug(req.name)
 
-    fire_road_inset = 3000  # centerline of 6m perimeter loop road
-    margin = 8500  # inner buildable envelope inside perimeter fire loop
-    usable_w = max(12_000, w - 2 * margin)
-    usable_d = max(12_000, d - 2 * margin)
+    fire_road_inset = 3000  # centerline of 6m perimeter loop road (spans 0..6000 mm)
+    margin = 8000  # inner buildable envelope strictly clear of 6m perimeter fire loop + 2m verge
+    spine_w = 7500
+    spine_half = spine_w // 2
+    corridor_pad = 1250  # footpath/buffer on each side -> 10m clear spine corridor!
+    spine_corridor_half = spine_half + corridor_pad
 
-    # 1. Perimeter internal loop road & entry spine
+    # 1. Reserve internal perimeter loop road & entry spine FIRST (stops cleanly at central park!)
     loop_pts = [
         Point2D(x=fire_road_inset, y=fire_road_inset),
         Point2D(x=w - fire_road_inset, y=fire_road_inset),
@@ -174,76 +208,126 @@ def generate_site_development(req: SiteDevGenerateRequest) -> SiteDevResponse:
         Point2D(x=fire_road_inset, y=d - fire_road_inset),
         Point2D(x=fire_road_inset, y=fire_road_inset),
     ]
-    spine_pts = [
-        Point2D(x=w // 2, y=0) if req.road_side == PlotSide.SOUTH else Point2D(x=w // 2, y=d) if req.road_side == PlotSide.NORTH else Point2D(x=w, y=d // 2) if req.road_side == PlotSide.EAST else Point2D(x=0, y=d // 2),
-        Point2D(x=w // 2, y=d // 2),
-    ]
+    # Primary spine road enters from road_side straight to the opposite side along a clear corridor
+    spine_vertical = req.road_side in (PlotSide.SOUTH, PlotSide.NORTH)
+    if req.road_side == PlotSide.SOUTH:
+        spine_pts = [Point2D(x=w // 2, y=0), Point2D(x=w // 2, y=d - fire_road_inset)]
+    elif req.road_side == PlotSide.NORTH:
+        spine_pts = [Point2D(x=w // 2, y=d), Point2D(x=w // 2, y=fire_road_inset)]
+    elif req.road_side == PlotSide.EAST:
+        spine_pts = [Point2D(x=w, y=d // 2), Point2D(x=fire_road_inset, y=d // 2)]
+    else:
+        spine_pts = [Point2D(x=0, y=d // 2), Point2D(x=w - fire_road_inset, y=d // 2)]
+
     roads = [
         SiteRoadSegment(id="road_perimeter_loop", name="Perimeter Fire & Access Loop", kind="internal_loop", centerline_mm=loop_pts, width_mm=6000, footpath_width_mm=1500),
-        SiteRoadSegment(id="road_entry_spine", name="Main Entry Boulevard", kind="primary_spine", centerline_mm=spine_pts, width_mm=7500, footpath_width_mm=1800),
+        SiteRoadSegment(id="road_entry_spine", name="Main Entry Boulevard", kind="primary_spine", centerline_mm=spine_pts, width_mm=spine_w, footpath_width_mm=1500),
     ]
 
-    # 2. Arrange multi-storey building blocks in 1 or 2 rows flanking a central park/plaza
-    n = req.num_blocks
-    n_south = math.ceil(n / 2) if n > 1 else 1
-    n_north = n - n_south
-    gap_x = 6500
-    park_band_d = max(10_000, min(20_000, usable_d // 3)) if n_north > 0 else max(8_000, usable_d // 3)
-    row_d_avail = (usable_d - park_band_d) // 2 if n_north > 0 else usable_d - park_band_d
-    blk_d = max(9000, min(20_000, row_d_avail))
-
+    # 2. Compute strictly road-free buildable quadrants on either side of the spine corridor!
     f2f_mm = 3800 if dev == "commercial_complex" else (3450 if dev == "mixed_use" else 3150)
     bkind: SiteBuildingKind = (
         "commercial_block" if dev == "commercial_complex" else ("mixed_use_block" if dev == "mixed_use" else "apartment_block")
     )
-
     buildings: list[SiteBuilding] = []
-    idx = 0
-
-    def place_row(count: int, y0: int, prefix: str) -> None:
-        nonlocal idx
-        if count <= 0:
-            return
-        max_blk_w = (usable_w - gap_x * (count - 1)) // count
-        bw = max(9000, min(26_000, max_blk_w))
-        total_row_w = count * bw + (count - 1) * gap_x
-        start_x = margin + max(0, (usable_w - total_row_w) // 2)
-        for j in range(count):
-            idx += 1
-            bx0 = start_x + j * (bw + gap_x)
-            bx1 = bx0 + bw
-            label = f"{prefix} {chr(64 + idx)}" if dev == "commercial_complex" else f"Tower {chr(64 + idx)}"
-            buildings.append(
-                _make_building(
-                    bid=f"blk_{idx}",
-                    name=label,
-                    kind=bkind,
-                    rect=(bx0, y0, bx1, y0 + blk_d),
-                    total_floors=req.floors_per_block,
-                    stilt_floors=req.stilt_or_podium_floors,
-                    f2f_mm=f2f_mm,
-                )
-            )
-
-    place_row(n_south, margin, "Block")
-    if n_north > 0:
-        north_y0 = margin + blk_d + park_band_d
-        place_row(n_north, north_y0, "Block")
-
-    # 3. Central community park / plaza + optional clubhouse amenity pavilion
-    park_y0 = margin + blk_d + 1500
-    park_y1 = park_y0 + max(6000, park_band_d - 3000)
-    park_x0 = margin
-    park_x1 = w - margin
+    park_rects: list[Rect] = []
     club_rect: Rect | None = None
     amenities: list[AmenityItem] = []
 
-    if req.include_clubhouse and (park_x1 - park_x0) >= 24_000 and (park_y1 - park_y0) >= 8_000:
-        cw = min(14_000, (park_x1 - park_x0) // 4)
-        ch = min(park_y1 - park_y0 - 1200, 9000)
-        cx0 = park_x1 - cw - 1000
-        cy0 = (park_y0 + park_y1 - ch) // 2
-        club_rect = (cx0, cy0, cx0 + cw, cy0 + ch)
+    if spine_vertical:
+        # Left zone [margin .. w//2 - spine_corridor_half], Right zone [w//2 + spine_corridor_half .. w - margin]
+        side_x0_l, side_x1_l = margin, max(margin + 3000, w // 2 - spine_corridor_half)
+        side_x0_r, side_x1_r = min(w - margin - 3000, w // 2 + spine_corridor_half), w - margin
+        band_w_l = side_x1_l - side_x0_l
+        band_w_r = side_x1_r - side_x0_r
+        usable_d = max(12_000, d - 2 * margin)
+        n_left = math.ceil(req.num_blocks / 2)
+        n_right = req.num_blocks - n_left
+        gap_y = 6500
+
+        def place_col(count: int, x0: int, x1: int, start_idx: int, reserve_club_h: int = 0) -> int:
+            if count <= 0 or (x1 - x0) < 4000:
+                return start_idx
+            bw = min(22_000, x1 - x0)
+            bx0 = x0 + (x1 - x0 - bw) // 2
+            bx1 = bx0 + bw
+            avail_d_col = max(4500 * count + gap_y * (count - 1), usable_d - reserve_club_h)
+            max_h = (avail_d_col - gap_y * (count - 1)) // count
+            bh = max(4500, min(20_000, max_h))
+            total_h = count * bh + (count - 1) * gap_y
+            y_cur = margin + (0 if reserve_club_h > 0 else max(0, (usable_d - total_h) // 2))
+            for _ in range(count):
+                start_idx += 1
+                label = f"Block {chr(64 + start_idx)}" if dev == "commercial_complex" else f"Tower {chr(64 + start_idx)}"
+                buildings.append(_make_building(f"blk_{start_idx}", label, bkind, (bx0, y_cur, bx1, y_cur + bh), req.floors_per_block, req.stilt_or_podium_floors, f2f_mm))
+                y_cur += bh + gap_y
+            return start_idx
+
+        reserve_r = 14_000 if (req.include_clubhouse and n_right > 0 and usable_d >= 36_000 and band_w_r >= 10_000) else 0
+        idx_after = place_col(n_left, side_x0_l, side_x1_l, 0)
+        place_col(n_right, side_x0_r, side_x1_r, idx_after, reserve_club_h=reserve_r)
+
+        # Central park occupies top/free band strictly inside one side if right side has fewer blocks, else south-west/west strip clear of spine!
+        if req.include_clubhouse and band_w_r >= 8000 and n_right < n_left and n_right > 0:
+            park_rects.append((side_x0_r, d - margin - 8000, side_x1_r, d - margin))
+        elif n_right == 0 and band_w_r >= 6000:
+            park_rects.append((side_x0_r, margin, side_x1_r, d - margin))
+        else:
+            park_rects.append((side_x0_l, d - min(margin, 8000) + 1000, side_x1_l, d - 6500))
+            if (park_rects[0][3] - park_rects[0][1]) < 2000:
+                park_rects = [(w - 7500, margin, w - 6500, d - margin)]
+
+        # Better central green buffer along perimeter inside west/east edge (never touching towers or roads!)
+        park_y0, park_y1 = margin, d - margin
+        park_poly_rect = (max(6300, margin - 1600), park_y0, min(side_x0_l - 400, margin - 200), park_y1)
+        if n_right == 0 and band_w_r >= 6000:
+            park_poly_rect = (side_x0_r, margin, side_x1_r, d - margin)
+            if req.include_clubhouse and (side_x1_r - side_x0_r) >= 10_000 and (d - 2 * margin) >= 18_000:
+                cw = min(14_000, side_x1_r - side_x0_r - 2000)
+                ch = min(10_000, (d - 2 * margin) // 3)
+                club_rect = (side_x0_r + 1000, margin, side_x0_r + 1000 + cw, margin + ch)
+                park_poly_rect = (side_x0_r, margin + ch + 3000, side_x1_r, d - margin)
+        elif req.include_clubhouse and (w - margin - side_x0_r) >= 10_000:
+            # Place clubhouse in clear pocket inside right strip above last right tower if room exists
+            right_blks = [b for b in buildings if _rect_of(b.footprint_mm)[0] >= side_x0_r - 10]
+            max_ry1 = max((_rect_of(b.footprint_mm)[3] for b in right_blks), default=margin)
+            if (d - margin - max_ry1) >= 11_000:
+                cw = min(12_000, side_x1_r - side_x0_r)
+                club_rect = (side_x0_r, max_ry1 + 6000, side_x0_r + cw, min(d - margin, max_ry1 + 6000 + 8000))
+    else:
+        # Horizontal spine road at y = d//2 -> South zone [margin .. d//2 - spine_corridor_half], North zone [d//2 + spine_corridor_half .. d - margin]
+        side_y0_s, side_y1_s = margin, max(margin + 3000, d // 2 - spine_corridor_half)
+        side_y0_n, side_y1_n = min(d - margin - 3000, d // 2 + spine_corridor_half), d - margin
+        usable_w = max(12_000, w - 2 * margin)
+        n_south = math.ceil(req.num_blocks / 2)
+        n_north = req.num_blocks - n_south
+        gap_x = 6500
+
+        def place_row_h(count: int, y0: int, y1: int, start_idx: int) -> int:
+            if count <= 0 or (y1 - y0) < 4000:
+                return start_idx
+            bh = min(20_000, y1 - y0)
+            by0 = y0 + (y1 - y0 - bh) // 2
+            by1 = by0 + bh
+            max_w = (usable_w - gap_x * (count - 1)) // count
+            bw = max(4500, min(24_000, max_w))
+            total_w = count * bw + (count - 1) * gap_x
+            x_cur = margin + max(0, (usable_w - total_w) // 2)
+            for _ in range(count):
+                start_idx += 1
+                label = f"Block {chr(64 + start_idx)}" if dev == "commercial_complex" else f"Tower {chr(64 + start_idx)}"
+                buildings.append(_make_building(f"blk_{start_idx}", label, bkind, (x_cur, by0, x_cur + bw, by1), req.floors_per_block, req.stilt_or_podium_floors, f2f_mm))
+                x_cur += bw + gap_x
+            return start_idx
+
+        idx_after = place_row_h(n_south, side_y0_s, side_y1_s, 0)
+        place_row_h(n_north, side_y0_n, side_y1_n, idx_after)
+        if n_north == 0 and (side_y1_n - side_y0_n) >= 6000:
+            park_poly_rect = (margin, side_y0_n, w - margin, side_y1_n)
+        else:
+            park_poly_rect = (margin, max(6300, margin - 1600), w - margin, min(side_y0_s - 400, margin - 200))
+
+    if club_rect is not None:
         buildings.append(
             _make_building(
                 bid="club_1",
@@ -255,7 +339,6 @@ def generate_site_development(req: SiteDevGenerateRequest) -> SiteDevResponse:
                 f2f_mm=3400,
             )
         )
-        park_x1 = cx0 - 2000
         amenities.append(
             AmenityItem(
                 id="am_club",
@@ -268,18 +351,21 @@ def generate_site_development(req: SiteDevGenerateRequest) -> SiteDevResponse:
             )
         )
 
-    park_poly = _rect_poly(park_x0, park_y0, max(park_x0 + 4000, park_x1), park_y1)
+    px0, py0, px1, py1 = park_poly_rect
+    if px1 - px0 < 2000:
+        px1 = px0 + 2000
+    if py1 - py0 < 2000:
+        py1 = py0 + 2000
+    park_poly = _rect_poly(px0, py0, px1, py1)
     trees: list[Point2D] = []
-    px_step = max(5500, (max(park_x0 + 4000, park_x1) - park_x0) // 4)
-    for tx in range(park_x0 + 2500, max(park_x0 + 4000, park_x1) - 1800, px_step):
-        trees.append(Point2D(x=tx, y=park_y0 + 2000))
-        if park_y1 - park_y0 >= 7500:
-            trees.append(Point2D(x=tx + 1200, y=park_y1 - 2000))
+    if px1 - px0 >= 4000 and py1 - py0 >= 4000:
+        for tx in range(px0 + 1800, px1 - 1200, max(5000, (px1 - px0) // 3)):
+            trees.append(Point2D(x=tx, y=(py0 + py1) // 2))
 
     open_spaces = [
         OpenSpaceZone(
             id="park_central",
-            name="Central Community Park" if dev == "housing_society" else ("Central Landscaped Plaza" if dev == "commercial_complex" else "Shared Courtyard Park"),
+            name="Community Park & Green Belt" if dev == "housing_society" else ("Landscaped Plaza & Green Belt" if dev == "commercial_complex" else "Shared Landscaped Park"),
             kind="central_park" if dev == "housing_society" else ("plaza" if dev == "commercial_complex" else "central_park"),
             polygon_mm=park_poly,
             area_sqm=_poly_area_sqm(park_poly),
@@ -292,47 +378,43 @@ def generate_site_development(req: SiteDevGenerateRequest) -> SiteDevResponse:
                 id="am_pool",
                 name="Swimming Pool & Kids Play Deck",
                 kind="swimming_pool",
-                position_mm=Point2D(x=park_x0 + 4500, y=(park_y0 + park_y1) // 2),
+                position_mm=Point2D(x=(px0 + px1) // 2, y=(py0 + py1) // 2),
                 area_sqm=96.0,
-                note="Conceptual amenity position inside central park zone.",
+                note="Conceptual amenity position inside landscaped park zone.",
             )
         )
+    gate_pos = (
+        Point2D(x=max(7000, w // 2 - spine_half - 1500), y=2200)
+        if req.road_side == PlotSide.SOUTH
+        else Point2D(x=max(7000, w // 2 - spine_half - 1500), y=d - 2200)
+        if req.road_side == PlotSide.NORTH
+        else Point2D(x=w - 2200, y=max(7000, d // 2 - spine_half - 1500))
+        if req.road_side == PlotSide.EAST
+        else Point2D(x=2200, y=max(7000, d // 2 - spine_half - 1500))
+    )
     amenities.extend([
-        AmenityItem(
-            id="am_gatehouse",
-            name="Security Gatehouse & Boom Barrier",
-            kind="gatehouse",
-            position_mm=Point2D(x=w // 2 - 4200, y=2200),
-            area_sqm=18.0,
-            note="Controlled entry/exit near primary road frontage.",
-        ),
-        AmenityItem(
-            id="am_solar",
-            name="Rooftop Solar PV Provision",
-            kind="solar_array",
-            position_mm=Point2D(x=w // 2, y=d - margin // 2),
-            area_sqm=round(sum(b.footprint_area_sqm for b in buildings if b.kind != "utility_block") * 0.25, 1),
-            note="Estimated 25% of clear roof slab reserved for net-metered solar PV.",
-        ),
-        AmenityItem(
-            id="am_stp",
-            name="STP / Sewage Treatment Zone",
-            kind="stp_plant",
-            position_mm=Point2D(x=w - 5000, y=d - 5000),
-            area_sqm=48.0,
-            note="Packaged decentralized STP sized from occupant sewage load (verify pollution board norms).",
-        ),
+        AmenityItem(id="am_gatehouse", name="Security Gatehouse & Boom Barrier", kind="gatehouse", position_mm=gate_pos, area_sqm=18.0, note="Controlled entry/exit beside primary boulevard."),
+        AmenityItem(id="am_solar", name="Rooftop Solar PV Provision", kind="solar_array", position_mm=Point2D(x=w // 2, y=d - margin // 2), area_sqm=round(sum(b.footprint_area_sqm for b in buildings if b.kind != "utility_block") * 0.25, 1), note="Estimated 25% of clear roof slab reserved for net-metered solar PV."),
+        AmenityItem(id="am_stp", name="STP / Sewage Treatment Zone", kind="stp_plant", position_mm=Point2D(x=w - 5000, y=d - 5000), area_sqm=48.0, note="Packaged decentralized STP sized from occupant sewage load (verify pollution board norms)."),
     ])
 
-    # 4. Parking zones (surface visitor bay + stilt/podium + optional basement)
+    # 4. Parking zones (surface visitor bay placed STRICTLY outside roads & buildings!)
     parking_zones: list[ParkingZone] = []
-    vis_poly = _rect_poly(margin, 1200, min(w - margin, margin + 22_000), 4600)
+    if spine_vertical:
+        # Clear pocket strictly between perimeter road (y=6000) and buildings (y=margin=8000), left of spine!
+        vis_x0 = 6500
+        vis_x1 = max(vis_x0 + 3000, min(w // 2 - spine_half - 600, vis_x0 + 18_000))
+        vis_poly = _rect_poly(vis_x0, 6200, vis_x1, 7800)
+    else:
+        vis_y0 = 6500
+        vis_y1 = max(vis_y0 + 3000, min(d // 2 - spine_half - 600, vis_y0 + 16_000))
+        vis_poly = _rect_poly(6200, vis_y0, 7800, vis_y1)
     vis_area = _poly_area_sqm(vis_poly)
-    vis_bays = max(4, int(vis_area // 28.0))
+    vis_bays = max(2, int(vis_area // 28.0))
     parking_zones.append(
         ParkingZone(
             id="pk_surface",
-            name="Surface Visitor Parking",
+            name="Surface Visitor Parking Bay",
             kind="surface_visitor",
             polygon_mm=vis_poly,
             levels=1,
@@ -390,7 +472,7 @@ def generate_site_development(req: SiteDevGenerateRequest) -> SiteDevResponse:
             Point2D(x=w - fire_road_inset, y=d - fire_road_inset),
             Point2D(x=fire_road_inset, y=d - fire_road_inset),
         ],
-        assembly_point_mm=Point2D(x=(park_x0 + max(park_x0 + 4000, park_x1)) // 2, y=(park_y0 + park_y1) // 2),
+        assembly_point_mm=Point2D(x=(px0 + px1) // 2, y=(py0 + py1) // 2),
         bylaw_status=VerificationStatus.UNVERIFIED,
         bylaw_note="6.0 m fire-tender drive & 9.0 m turning radius are NBC concept guidelines only — UNVERIFIED pending local Fire NOC.",
     )
@@ -493,10 +575,71 @@ def validate_site_development(model: SiteDevelopmentModel) -> SiteMetricsSummary
     issues: list[SiteValidationIssue] = []
     rects = [(b, _rect_of(b.footprint_mm)) for b in model.buildings]
 
-    # 1. Site boundary & overlap checks
+    # 1. Site boundary, building overlap, road-building collision, parking collision & unit area checks
     for b, r in rects:
         if r[0] < 0 or r[1] < 0 or r[2] > model.width_mm or r[3] > model.depth_mm:
             issues.append(SiteValidationIssue(code="OUTSIDE_SITE", severity="critical", message=f"Building '{b.name}' extends outside site boundary.", element_ids=[b.id]))
+        if b.kind in ("apartment_block", "commercial_block") and b.unit_mix:
+            alloc_sqm = sum(u.units_per_floor * u.approx_area_sqm for u in b.unit_mix)
+            if alloc_sqm > b.footprint_area_sqm * 0.85 + 0.5:
+                issues.append(
+                    SiteValidationIssue(
+                        code="UNIT_AREA_EXCEEDS_FLOOR",
+                        severity="critical",
+                        message=f"'{b.name}' allocates {alloc_sqm:.1f} m²/floor inside {b.footprint_area_sqm:.1f} m² footprint (> 85% usable).",
+                        element_ids=[b.id],
+                    )
+                )
+        elif b.kind == "mixed_use_block" and b.unit_mix:
+            for u in b.unit_mix:
+                if u.units_per_floor * u.approx_area_sqm > b.footprint_area_sqm * 0.85 + 0.5:
+                    issues.append(
+                        SiteValidationIssue(
+                            code="UNIT_AREA_EXCEEDS_FLOOR",
+                            severity="critical",
+                            message=f"'{b.name}' group '{u.label}' allocates {u.units_per_floor * u.approx_area_sqm:.1f} m² inside {b.footprint_area_sqm:.1f} m² floor.",
+                            element_ids=[b.id],
+                        )
+                    )
+
+    for road in model.roads:
+        for rr in _road_segment_rects(road):
+            for b, br in rects:
+                if _overlap_positive(rr, br):
+                    issues.append(
+                        SiteValidationIssue(
+                            code="ROAD_BUILDING_OVERLAP",
+                            severity="critical",
+                            message=f"Road '{road.name}' intersects building '{b.name}'.",
+                            element_ids=[road.id, b.id],
+                        )
+                    )
+
+    for pk in model.parking_zones:
+        if pk.kind != "surface_visitor":
+            continue
+        pr = _rect_of(pk.polygon_mm)
+        for b, br in rects:
+            if _overlap_positive(pr, br):
+                issues.append(
+                    SiteValidationIssue(
+                        code="PARKING_BUILDING_OVERLAP",
+                        severity="critical",
+                        message=f"Surface parking '{pk.name}' overlaps building '{b.name}'.",
+                        element_ids=[pk.id, b.id],
+                    )
+                )
+        for road in model.roads:
+            for rr in _road_segment_rects(road):
+                if _overlap_positive(pr, rr):
+                    issues.append(
+                        SiteValidationIssue(
+                            code="PARKING_ROAD_OVERLAP",
+                            severity="critical",
+                            message=f"Surface parking '{pk.name}' overlaps road '{road.name}'.",
+                            element_ids=[pk.id, road.id],
+                        )
+                    )
     for i in range(len(rects)):
         ba, ra = rects[i]
         for j in range(i + 1, len(rects)):

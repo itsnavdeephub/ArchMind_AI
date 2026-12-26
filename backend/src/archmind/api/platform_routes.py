@@ -81,6 +81,22 @@ class EditVersionRequest(StrictBaseModel):
 class ReviewUpdateRequest(StrictBaseModel):
     review_status: ReviewStatus
     review_note: str | None = Field(default=None, max_length=1000)
+    version: int | None = Field(default=None, strict=True, ge=1)
+
+
+class SaveVersionRequest(StrictBaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=150)
+    model: BuildingModel
+    summary: str = Field(default="Saved updated revision", min_length=1, max_length=500)
+    brief: dict[str, Any] | None = None
+
+
+class MasterplanSaveRequest(StrictBaseModel):
+    id: str | None = None
+    name: str = Field(min_length=1, max_length=150)
+    development_type: str = Field(min_length=1, max_length=64)
+    model: dict[str, Any]
+    metrics: dict[str, Any] | None = None
 
 
 class PrivacyUpdateRequest(StrictBaseModel):
@@ -281,6 +297,38 @@ def create_platform_router(
             raise HTTPException(status_code=404, detail=f"Version {version} not found.")
         return v
 
+    @router.post("/projects/{project_id}/versions")
+    def save_project_version(
+        project_id: str,
+        req: SaveVersionRequest,
+        user: dict = Depends(current_user),
+    ) -> dict:
+        proj = owned_project(project_id, user)
+        if req.name or req.brief is not None:
+            db.update_project_meta(project_id, (req.name or proj["name"]).strip(), req.brief)
+        rr, ce = _evaluate_artifacts(req.model)
+        saved = db.add_version(
+            project_id=project_id,
+            parent_version=proj["latest_version"],
+            author=user["email"],
+            summary=req.summary,
+            model_dict=req.model.model_dump(mode="json"),
+            rule_report_dict=rr,
+            cost_estimate_dict=ce,
+        )
+        return {"project": db.get_project(project_id), "version": saved}
+
+    @router.post("/projects/{project_id}/undo")
+    def undo_project_version(
+        project_id: str,
+        user: dict = Depends(current_user),
+    ) -> dict:
+        owned_project(project_id, user)
+        restored = db.pop_latest_version(project_id)
+        if restored is None:
+            raise HTTPException(status_code=409, detail="Already at the first saved version; nothing to undo.")
+        return {"project": db.get_project(project_id), "version": restored}
+
     @router.post("/projects/{project_id}/versions/edit")
     def edit_project_version(
         project_id: str,
@@ -339,8 +387,45 @@ def create_platform_router(
             review_status=req.review_status.value,
             review_note=req.review_note,
             reviewer_email=user["email"],
+            version=req.version,
         )
         return {"project": updated}
+
+    # --- Persistent Campus / Housing Society Masterplans ---
+
+    @router.get("/masterplans")
+    def list_masterplans(user: dict = Depends(current_user)) -> list[dict]:
+        return db.list_masterplans_for_owner(user["id"])
+
+    @router.post("/masterplans")
+    def save_masterplan(req: MasterplanSaveRequest, user: dict = Depends(current_user)) -> dict:
+        return db.upsert_masterplan(
+            owner_id=user["id"],
+            masterplan_id=req.id,
+            name=req.name.strip(),
+            development_type=req.development_type,
+            model_dict=req.model,
+            metrics_dict=req.metrics,
+        )
+
+    @router.get("/masterplans/{masterplan_id}")
+    def get_masterplan(masterplan_id: str, user: dict = Depends(current_user)) -> dict:
+        mp = db.get_masterplan(masterplan_id)
+        if not mp:
+            raise HTTPException(status_code=404, detail="Masterplan not found.")
+        if mp["owner_id"] != user["id"]:
+            raise HTTPException(status_code=403, detail="Access denied.")
+        return mp
+
+    @router.delete("/masterplans/{masterplan_id}")
+    def delete_masterplan(masterplan_id: str, user: dict = Depends(current_user)) -> dict:
+        mp = db.get_masterplan(masterplan_id)
+        if not mp:
+            raise HTTPException(status_code=404, detail="Masterplan not found.")
+        if mp["owner_id"] != user["id"]:
+            raise HTTPException(status_code=403, detail="Access denied.")
+        db.delete_masterplan(masterplan_id)
+        return {"deleted": True, "id": masterplan_id}
 
     @router.patch("/projects/{project_id}/privacy")
     def update_privacy(
@@ -458,9 +543,9 @@ def create_platform_router(
         pdf_bytes = build_full_report_pdf(
             model=model,
             version=target_v,
-            review_status=proj["review_status"],
-            review_note=proj["review_note"],
-            reviewer_email=proj["reviewer_email"],
+            review_status=vdata.get("review_status") or "draft",
+            review_note=vdata.get("review_note"),
+            reviewer_email=vdata.get("reviewer_email"),
             rule_report=rr,
             cost_estimate=ce,
             location_info=loc_info,

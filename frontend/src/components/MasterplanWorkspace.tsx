@@ -44,6 +44,8 @@ export function MasterplanWorkspace() {
 
   const [model, setModel] = useState<SiteDevelopmentModelDto | null>(null);
   const [metrics, setMetrics] = useState<SiteMetricsSummaryDto | null>(null);
+  const [masterplanId, setMasterplanId] = useState<string | null>(null);
+  const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -285,6 +287,36 @@ export function MasterplanWorkspace() {
     URL.revokeObjectURL(url);
   };
 
+  const saveMasterplanToCloud = async () => {
+    if (!model) return;
+    setError(null);
+    setSaveMsg(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/masterplans`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          id: masterplanId,
+          name: model.name,
+          development_type: model.development_type,
+          model,
+          metrics,
+        }),
+      });
+      if (res.status === 401) {
+        setError("Sign in first to save masterplans.");
+        return;
+      }
+      if (!res.ok) throw new Error(`Save failed (${res.status})`);
+      const saved = (await res.json()) as { id: string };
+      setMasterplanId(saved.id);
+      setSaveMsg(`Saved masterplan "${model.name}" (${saved.id}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save masterplan.");
+    }
+  };
+
   const inspector = (
     <>
       <div className="inspector-top">
@@ -387,16 +419,29 @@ export function MasterplanWorkspace() {
         </div>
       )}
 
+      {saveMsg && <span className="helper" style={{ color: "var(--accent)" }}>{saveMsg}</span>}
       {error && <span className="helper" style={{ color: "var(--err)" }}>{error}</span>}
 
-      <button type="button" className="btn btn-sm" disabled={!model} onClick={exportJson}>
-        Export masterplan JSON
-      </button>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+        <button type="button" className="btn btn-sm" disabled={!model} onClick={() => void saveMasterplanToCloud()}>
+          Save campus
+        </button>
+        <button type="button" className="btn btn-sm" disabled={!model} onClick={exportJson}>
+          Export JSON
+        </button>
+      </div>
     </>
   );
 
   return (
-    <StudioShell activeTab="masterplan" stageMode="bleed" inspector={inspector}>
+    <StudioShell
+      activeTab="masterplan"
+      stageMode="bleed"
+      inspector={inspector}
+      projectTitleOverride={model?.name ?? name}
+      onSaveOverride={saveMasterplanToCloud}
+      onExportOverride={exportJson}
+    >
       <div className="hero-3d-shell">
         <div className="hero-3d-viewport" style={{ background: "#faf8f4" }}>
           <div style={{ position: "absolute", top: 16, left: "50%", transform: "translateX(-50%)", zIndex: 12 }}>

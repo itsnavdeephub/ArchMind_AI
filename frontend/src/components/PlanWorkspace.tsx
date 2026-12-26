@@ -143,6 +143,7 @@ export function PlanWorkspace() {
     activeModel,
     availableOptions,
     validationData,
+    ratesCsvText,
     selectOption,
     applyEditCommand,
     proposeConversationalEdit,
@@ -207,6 +208,7 @@ export function PlanWorkspace() {
           longitude_deg: Number.parseFloat(state.lon) || 75.8573,
           timezone_offset_hours: Number.parseFloat(state.tzOffset) || 5.5,
           budget_limit: state.budgetCapInr ?? undefined,
+          rates_csv_text: ratesCsvText ?? undefined,
         }),
       });
       if (!res.ok) throw new Error(`Evaluation failed (${res.status})`);

@@ -47,7 +47,16 @@ export interface ManualQuoteEntry {
   date: string;
 }
 
-const STORAGE_KEY = "archmind_studio_state_v1";
+const STORAGE_PREFIX = "archmind_studio_state_v2_";
+const RATES_KEY_PREFIX = "archmind_rates_csv_v1_";
+
+function storageKeyFor(email: string | null): string {
+  return `${STORAGE_PREFIX}${(email || "anon").toLowerCase().replace(/[^a-z0-9@._-]/g, "_")}`;
+}
+
+function ratesKeyFor(email: string | null): string {
+  return `${RATES_KEY_PREFIX}${(email || "anon").toLowerCase().replace(/[^a-z0-9@._-]/g, "_")}`;
+}
 
 export interface StudioDesignState {
   optionKey: OptionKey;
@@ -112,6 +121,7 @@ interface StudioContextValue {
   savedProjects: SavedProjectSummary[];
   validationData: StudioValidateResponse | null;
   costEstimate: CostEstimateDto | null;
+  ratesCsvText: string | null;
   importedRates: Record<string, ImportedRate>;
   manualQuotes: Record<string, ManualQuoteEntry>;
   lastEditOutcome: EditOutcomeDto | null;
@@ -120,6 +130,7 @@ interface StudioContextValue {
   selectOption: (option: OptionKey) => void;
   undo: () => void;
   redo: () => void;
+  resetSessionState: () => void;
   setImportedRates: (rates: Record<string, ImportedRate>) => void;
   upsertManualQuote: (quote: ManualQuoteEntry) => void;
   refreshBackendValidationAndCost: (modelOverride?: BuildingModel) => Promise<void>;
@@ -159,12 +170,39 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [pendingProposal, setPendingProposal] = useState<EditProposalResponseDto | null>(null);
   const [proposalBusy, setProposalBusy] = useState(false);
   const [proposalError, setProposalError] = useState<string | null>(null);
+  const [storageUserKey, setStorageUserKey] = useState<string>("anon");
   const [hydrated, setHydrated] = useState(false);
 
-  // Restore full persisted studio preferences, notes & generated models after mount.
+  // Clear all private state whenever user logs out or switches accounts (Bug 2 fix).
+  const resetSessionState = useCallback(() => {
+    setPast([]);
+    setFuture([]);
+    setState(INITIAL_STATE);
+    setSavedProjects([]);
+    setManualQuotes({});
+    setImportedRates({});
+    setRatesCsvText(null);
+    setLastEditOutcome(null);
+    setPendingProposal(null);
+    setProposalError(null);
+    setUserEmail(null);
+    setUserInitials("AM");
+    setStorageUserKey("anon");
+    try {
+      window.localStorage.removeItem("archmind_studio_state_v1");
+      window.localStorage.removeItem(storageKeyFor("anon"));
+      window.localStorage.removeItem(ratesKeyFor("anon"));
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  // Restore studio state scoped by active account key (never leaks across users!).
   useEffect(() => {
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
+      // Drop legacy unscoped v1 key so old account notes cannot leak to new users.
+      window.localStorage.removeItem("archmind_studio_state_v1");
+      const raw = window.localStorage.getItem(storageKeyFor(storageUserKey));
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<StudioDesignState>;
         setState((prev) => ({
@@ -176,22 +214,32 @@ export function StudioProvider({ children }: { children: ReactNode }) {
               : prev.modelsByOption,
         }));
       }
+      const savedRates = window.localStorage.getItem(ratesKeyFor(storageUserKey));
+      if (savedRates) {
+        setRatesCsvText(savedRates);
+        setImportedRates(parseRatesCsv(savedRates));
+      } else {
+        setRatesCsvText(null);
+        setImportedRates({});
+      }
     } catch {
       /* ignore corrupt storage */
     } finally {
       setHydrated(true);
     }
-  }, []);
+  }, [storageUserKey]);
 
-  // Persist complete state across browser refreshes (Bug 8 fix).
+  // Persist state & imported CSV rates scoped by user key.
   useEffect(() => {
     if (!hydrated) return;
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      window.localStorage.setItem(storageKeyFor(storageUserKey), JSON.stringify(state));
+      if (ratesCsvText) window.localStorage.setItem(ratesKeyFor(storageUserKey), ratesCsvText);
+      else window.localStorage.removeItem(ratesKeyFor(storageUserKey));
     } catch {
       /* ignore quota errors */
     }
-  }, [state, hydrated]);
+  }, [state, ratesCsvText, storageUserKey, hydrated]);
 
   const safeModels = state.modelsByOption ?? DEFAULT_MODELS;
   const availableOptions = useMemo<OptionKey[]>(() => {
@@ -221,18 +269,29 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     try {
       const meRes = await fetch(`${API_BASE}/api/auth/me`, { credentials: "include" });
       if (!meRes.ok) {
-        setUserEmail(null);
-        setUserInitials("AM");
-        setSavedProjects([]);
+        if (userEmail !== null || storageUserKey !== "anon") {
+          resetSessionState();
+        }
         return;
       }
       const meData = await meRes.json();
-      const name = (meData.user.display_name || meData.user.email || "AM") as string;
+      const nextEmail = meData.user.email as string;
+      const name = (meData.user.display_name || nextEmail || "AM") as string;
       const parts = name.trim().split(/\s+/);
       setUserInitials(
         (parts.length >= 2 ? `${parts[0][0]}${parts[1][0]}` : name.slice(0, 2)).toUpperCase(),
       );
-      setUserEmail(meData.user.email as string);
+      if (userEmail && userEmail !== nextEmail) {
+        // Account changed in same browser — wipe previous account's live state!
+        setPast([]);
+        setFuture([]);
+        setState(INITIAL_STATE);
+        setManualQuotes({});
+        setLastEditOutcome(null);
+        setPendingProposal(null);
+      }
+      setUserEmail(nextEmail);
+      setStorageUserKey(nextEmail.toLowerCase());
 
       const listRes = await fetch(`${API_BASE}/api/projects`, { credentials: "include" });
       if (listRes.ok) {
@@ -241,7 +300,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     } catch {
       /* unauthenticated or offline */
     }
-  }, []);
+  }, [userEmail, storageUserKey, resetSessionState]);
 
   // Boot: check /api/health, load live canonical fixtures from /api/studio/options, check user auth.
   useEffect(() => {
@@ -360,6 +419,47 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }, [updateState]);
 
   const undo = useCallback(() => {
+    // If editing a saved authenticated project, also roll back the DB version snapshot!
+    if (state.activeProjectId && userEmail) {
+      fetch(`${API_BASE}/api/projects/${encodeURIComponent(state.activeProjectId)}/undo`, {
+        method: "POST",
+        credentials: "include",
+      })
+        .then(async (res) => {
+          if (res.ok) {
+            const data = (await res.json()) as {
+              project: { latest_version: number };
+              version: { model: BuildingModel };
+            };
+            setState((cur) => {
+              setFuture((f) => [cur, ...f.slice(0, 24)]);
+              return {
+                ...cur,
+                modelsByOption: {
+                  ...(cur.modelsByOption ?? DEFAULT_MODELS),
+                  [cur.optionKey]: data.version.model,
+                },
+              };
+            });
+            setSavedLabel(`Undid to v${data.project.latest_version}`);
+            void refreshSavedProjects();
+            return;
+          }
+          // Fall back to local undo stack if already at v1 in DB.
+          setPast((prevPast) => {
+            if (prevPast.length === 0) return prevPast;
+            const previous = prevPast[prevPast.length - 1];
+            setState((cur) => {
+              setFuture((f) => [cur, ...f.slice(0, 24)]);
+              return previous;
+            });
+            return prevPast.slice(0, -1);
+          });
+        })
+        .catch(() => {});
+      return;
+    }
+
     setPast((prevPast) => {
       if (prevPast.length === 0) return prevPast;
       const previous = prevPast[prevPast.length - 1];
@@ -369,7 +469,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       });
       return prevPast.slice(0, -1);
     });
-  }, []);
+  }, [state.activeProjectId, userEmail, refreshSavedProjects]);
 
   const redo = useCallback(() => {
     setFuture((prevFuture) => {
@@ -518,6 +618,30 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         throw new Error(`Could not accept proposal (${res.status}): ${body.slice(0, 180)}`);
       }
       const data = (await res.json()) as { model: BuildingModel; version: number };
+      // Persist accepted AI edit directly into saved project DB so DB & UI match!
+      if (state.activeProjectId && userEmail) {
+        const dbRes = await fetch(
+          `${API_BASE}/api/projects/${encodeURIComponent(state.activeProjectId)}/versions`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({
+              name: state.projectName,
+              model: data.model,
+              summary: pendingProposal.summary,
+            }),
+          },
+        );
+        if (dbRes.ok) {
+          const saved = (await dbRes.json()) as { project: { latest_version: number } };
+          updateActiveModel(data.model, `Saved v${saved.project.latest_version}`);
+          setPendingProposal(null);
+          setSavedLabel(`Saved v${saved.project.latest_version}`);
+          await refreshSavedProjects();
+          return;
+        }
+      }
       updateActiveModel(data.model, `Accepted v${data.version}`);
       setPendingProposal(null);
       setSavedLabel(`Applied v${data.version}`);
@@ -526,7 +650,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     } finally {
       setProposalBusy(false);
     }
-  }, [pendingProposal, updateActiveModel]);
+  }, [pendingProposal, state.activeProjectId, state.projectName, userEmail, updateActiveModel, refreshSavedProjects]);
 
   const discardPendingProposal = useCallback(() => {
     setPendingProposal(null);
@@ -589,6 +713,30 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       interiorStyle: state.interiorStyle,
       lightingValue: state.lightingValue,
     };
+    // Deduplicate saves: update existing project ID by adding a new version!
+    if (state.activeProjectId && userEmail) {
+      const updRes = await fetch(
+        `${API_BASE}/api/projects/${encodeURIComponent(state.activeProjectId)}/versions`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({
+            name: state.projectName,
+            model: activeModel,
+            summary: "Saved studio revision",
+            brief,
+          }),
+        },
+      );
+      if (updRes.status === 401) return null;
+      if (updRes.ok) {
+        const upd = (await updRes.json()) as { project: { id: string; latest_version: number } };
+        setSavedLabel(`Saved v${upd.project.latest_version}`);
+        await refreshSavedProjects();
+        return { id: upd.project.id };
+      }
+    }
     const res = await fetch(`${API_BASE}/api/projects`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -614,7 +762,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setSavedLabel("Saved to cloud");
     await refreshSavedProjects();
     return { id: created.id };
-  }, [state, activeModel, updateState, refreshSavedProjects]);
+  }, [state, activeModel, userEmail, updateState, refreshSavedProjects]);
 
   const loadSavedProjectIntoStudio = useCallback(async (projectId: string) => {
     const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(projectId)}`, {
@@ -716,6 +864,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       savedProjects,
       validationData,
       costEstimate,
+      ratesCsvText,
       importedRates,
       manualQuotes,
       lastEditOutcome,
@@ -724,6 +873,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       selectOption,
       undo,
       redo,
+      resetSessionState,
       setImportedRates,
       upsertManualQuote,
       refreshBackendValidationAndCost,
@@ -753,6 +903,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       savedProjects,
       validationData,
       costEstimate,
+      ratesCsvText,
       importedRates,
       manualQuotes,
       lastEditOutcome,
@@ -761,6 +912,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       selectOption,
       undo,
       redo,
+      resetSessionState,
       upsertManualQuote,
       refreshBackendValidationAndCost,
       uploadRatesCsvToBackend,

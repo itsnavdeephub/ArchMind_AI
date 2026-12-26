@@ -168,6 +168,29 @@ class LandscapingSpec(StrictBaseModel):
     irrigation_note: str
 
 
+class PlanterPlacement(StrictBaseModel):
+    """Full 650x650 mm rooftop/terrace planter seated strictly inside a valid roof surface."""
+
+    id: str
+    position_mm: Point2D
+    base_z_mm: int = Field(strict=True, ge=0)
+    width_mm: int = Field(default=650, strict=True, gt=0)
+    depth_mm: int = Field(default=650, strict=True, gt=0)
+    height_mm: int = Field(default=420, strict=True, gt=0)
+
+
+class SupportReport(StrictBaseModel):
+    """Visual contact audit (does NOT infer structural load capacity)."""
+
+    roof_patch_count: int = Field(strict=True, ge=0)
+    repositioned_elements: list[str] = Field(default_factory=list)
+    omitted_elements: list[str] = Field(default_factory=list)
+    ambiguous_zones: list[str] = Field(default_factory=list)
+    structural_disclaimer: str = (
+        "Visual contact check only — does NOT verify structural slab capacity, waterproofing, or anchorage."
+    )
+
+
 class BalconyTerraceSpec(StrictBaseModel):
     """Balcony balustrades and rooftop terrace design elements."""
 
@@ -182,6 +205,7 @@ class BalconyTerraceSpec(StrictBaseModel):
     pergola_base_z_mm: int = Field(strict=True, ge=0)
     pergola_height_mm: int = Field(strict=True, ge=0)
     planter_positions_mm: list[Point2D]
+    placed_planters: list[PlanterPlacement] = Field(default_factory=list)
     planter_z_mm: int = Field(strict=True, ge=0)
     waterproofing_note: str
 
@@ -228,5 +252,6 @@ class ExteriorDesignPlan(StrictBaseModel):
     landscaping: LandscapingSpec
     balcony_and_terrace: BalconyTerraceSpec
     exterior_lights: list[ExteriorLightFixture]
+    support_report: SupportReport = Field(default_factory=lambda: SupportReport(roof_patch_count=0))
     render_prompt: str
     disclaimers: list[str]

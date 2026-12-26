@@ -5,6 +5,7 @@ from archmind.validation.validator import (
     ValidationIssue,
     ValidationResult,
     assert_valid_building_model,
+    find_furniture_collisions,
     get_buildable_polygon,
     validate_building_model,
 )
@@ -14,6 +15,7 @@ __all__ = [
     "ValidationIssue",
     "ValidationResult",
     "assert_valid_building_model",
+    "find_furniture_collisions",
     "get_buildable_polygon",
     "validate_building_model",
 ]

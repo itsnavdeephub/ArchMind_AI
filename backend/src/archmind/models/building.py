@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from archmind.models.common import (
     AreaMm2,
@@ -76,6 +76,16 @@ class Plot(StrictBaseModel):
         lt=360.0,
         description="True North bearing in degrees clockwise from plot +Y axis (0 means +Y is North).",
     )
+
+    @field_validator("north_direction_deg", mode="before")
+    @classmethod
+    def _normalize_north_angle(cls, val: object) -> object:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            import math
+            fval = float(val)
+            if math.isfinite(fval):
+                return fval % 360.0
+        return val
     setbacks_mm: Setbacks
     buildable_polygon: list[Point2D] | None = Field(
         default=None,

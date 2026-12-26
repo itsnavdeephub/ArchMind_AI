@@ -68,10 +68,12 @@ def test_north_direction_bounds() -> None:
     model = BuildingModel.model_validate_json(FIXTURE_FILES[0].read_text(encoding="utf-8"))
     payload = model.model_dump(mode="json")
     payload["plot"]["north_direction_deg"] = 360.0
-    with pytest.raises(ValidationError):
-        BuildingModel.model_validate(payload)
+    assert BuildingModel.model_validate(payload).plot.north_direction_deg == 0.0
 
     payload["plot"]["north_direction_deg"] = -1.0
+    assert BuildingModel.model_validate(payload).plot.north_direction_deg == 359.0
+
+    payload["plot"]["north_direction_deg"] = float("nan")
     with pytest.raises(ValidationError):
         BuildingModel.model_validate(payload)
 

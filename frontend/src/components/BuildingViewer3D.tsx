@@ -9,6 +9,8 @@ import {
   isConversationalProposalPrompt,
   type BalconyRailingDto,
   type CeilingStyleDto,
+  type CyclesWalkthroughKeyframeDto,
+  type CyclesWalkthroughPlanDto,
   type ExteriorDesignPlanDto,
   type ExteriorMaterialKeyDto,
   type FacadeMaterialPresetDto,
@@ -31,9 +33,12 @@ import {
   STUDIO_OPTIONS,
   type OptionKey,
 } from "../lib/studioModels";
-import { downloadGltf } from "../three/exportGltf";
+import { downloadGltf, exportObjectToGltf } from "../three/exportGltf";
+import { computeCameraPreset } from "../three/cameraPresets";
 import { buildExteriorDecor, type BuiltExteriorDecor } from "../three/exteriorBuilder";
-import { makeExteriorTexture, makeWallTexture } from "../three/proceduralTextures";
+import { makePbrSet, makeWallTexture, type PbrTextureSet } from "../three/proceduralTextures";
+import { buildProceduralSkyEnv, type ProceduralSkyResult, type SkyMode } from "../three/skyEnvironment";
+import { buildStreetContext, type BuiltStreetContext } from "../three/streetContext";
 import {
   buildBuildingScene,
   MM_TO_M,
@@ -43,6 +48,7 @@ import {
 } from "../three/sceneBuilder";
 import { FirstPersonController } from "../three/walkthrough";
 import { AskArchMindCard } from "./AskArchMindCard";
+import { CyclesRenderModal } from "./CyclesRenderModal";
 import {
   CameraIcon,
   ChevronRightIcon,
@@ -125,33 +131,72 @@ function lightingLabel(v: number): string {
   return "Night";
 }
 
+/** Compute a flattering 3/4 front-raking sun direction facing plot.road_side so front walls are never backlit black! */
+function sunVectorForRoadSide(roadSide: string, t: number): THREE.Vector3 {
+  const base =
+    roadSide === "north"
+      ? { fx: 0, fz: -1 }
+      : roadSide === "east"
+        ? { fx: 1, fz: 0 }
+        : roadSide === "west"
+          ? { fx: -1, fz: 0 }
+          : { fx: 0, fz: 1 };
+  const rx = -base.fz;
+  const rz = base.fx;
+  // Sweep smoothly from raking right (day) -> low warm 3/4 left-front (golden) -> cool moon high-back (night)
+  const elev = t < 0.5 ? 26 - t * 22 : Math.max(8, 15 - (t - 0.5) * 14);
+  const sideBias = t < 0.72 ? 0.85 - t * 0.6 : -0.7;
+  const frontBias = t < 0.72 ? 0.78 : -0.35;
+  return new THREE.Vector3(
+    (base.fx * frontBias + rx * sideBias) * 24,
+    elev,
+    (base.fz * frontBias + rz * sideBias) * 24,
+  );
+}
+
 function applyLighting(
   scene: THREE.Scene,
   sun: THREE.DirectionalLight,
+  fill: THREE.DirectionalLight | null,
   hemi: THREE.HemisphereLight,
   renderer: THREE.WebGLRenderer,
   val: number,
+  roadSide: string,
   interiorLightsGroup: THREE.Group | null,
   exteriorLightsGroup?: THREE.Group | null,
+  plotCenter?: THREE.Vector3,
 ) {
   const t = Math.max(0, Math.min(1, val / 100));
   const isNight = t >= 0.72;
+  const offset = sunVectorForRoadSide(roadSide, t);
+  const center = plotCenter ?? new THREE.Vector3(0, 0, 0);
+  sun.position.copy(center).add(offset);
+  if (fill) {
+    // Cool opposite sky-bounce fill (no shadow map) so shadowed limestone/basalt walls never crush to flat black
+    fill.position.set(center.x - offset.x * 0.8, 14, center.z - offset.z * 0.8);
+  }
   if (t < 0.5) {
     const k = t * 2;
-    scene.background = new THREE.Color().lerpColors(new THREE.Color(0xeef2f4), new THREE.Color(0xf2e8d9), k);
-    sun.color.lerpColors(new THREE.Color(0xfffaf0), new THREE.Color(0xffd29e), k);
-    sun.position.set(16, 28 - k * 10, 14 + k * 4);
-    sun.intensity = 1.32 - k * 0.1;
-    hemi.intensity = 1.0 - k * 0.12;
-    renderer.toneMappingExposure = 1.04;
+    scene.background = new THREE.Color().lerpColors(new THREE.Color(0xcbe0f2), new THREE.Color(0xf0d7b5), k);
+    sun.color.lerpColors(new THREE.Color(0xfffaf0), new THREE.Color(0xffd093), k);
+    sun.intensity = 1.95 - k * 0.25;
+    if (fill) {
+      fill.color.setHex(0xbcd6f0);
+      fill.intensity = 0.58 - k * 0.08;
+    }
+    hemi.intensity = 1.05 - k * 0.1;
+    renderer.toneMappingExposure = 1.08;
   } else {
     const k = (t - 0.5) * 2;
-    scene.background = new THREE.Color().lerpColors(new THREE.Color(0xf1e5d3), new THREE.Color(0x161c26), k);
-    sun.color.lerpColors(new THREE.Color(0xffbe7b), new THREE.Color(0x7c95c2), k);
-    sun.position.set(18 - k * 34, 14 - k * 6, 16 + k * 4);
-    sun.intensity = 1.2 - k * 0.95;
-    hemi.intensity = 0.85 - k * 0.65;
-    renderer.toneMappingExposure = 1.05 - k * 0.15;
+    scene.background = new THREE.Color().lerpColors(new THREE.Color(0xf0d1a8), new THREE.Color(0x162033), k);
+    sun.color.lerpColors(new THREE.Color(0xffbe7b), new THREE.Color(0x88a4d4), k);
+    sun.intensity = 1.7 - k * 1.25;
+    if (fill) {
+      fill.color.setHex(isNight ? 0x3b4d70 : 0xc6d4ea);
+      fill.intensity = 0.5 - k * 0.28;
+    }
+    hemi.intensity = 0.92 - k * 0.58;
+    renderer.toneMappingExposure = 1.08 - k * 0.14;
   }
   if (scene.fog instanceof THREE.Fog) {
     scene.fog.color.copy(scene.background as THREE.Color);
@@ -160,9 +205,9 @@ function applyLighting(
     if (!grp) continue;
     grp.traverse((obj) => {
       if (obj instanceof THREE.PointLight) {
-        obj.intensity = isNight ? 18.0 : 3.0;
+        obj.intensity = isNight ? 20.0 : 3.2;
       } else if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial && obj.material.emissiveIntensity > 0) {
-        obj.material.emissiveIntensity = isNight ? 2.4 : 0.4;
+        obj.material.emissiveIntensity = isNight ? 2.6 : 0.4;
       }
     });
   }
@@ -218,27 +263,42 @@ export function BuildingViewer3D() {
   const [extBusy, setExtBusy] = useState(false);
   const [renderPassTab, setRenderPassTab] = useState<"stylized" | "depth" | "edge">("stylized");
   const [controlnetReady, setControlnetReady] = useState(false);
+  const [presentationMode, setPresentationMode] = useState(false);
+  const [showSupportDebug, setShowSupportDebug] = useState(false);
+  const [unsupportedCount, setUnsupportedCount] = useState(0);
 
   const [meta, setMeta] = useState<SceneMetadata | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [askBusy, setAskBusy] = useState(false);
   const [askReply, setAskReply] = useState<string | null>(null);
   const [renderModalOpen, setRenderModalOpen] = useState(false);
+  const [cyclesModalOpen, setCyclesModalOpen] = useState(false);
+  const [cinematicActive, setCinematicActive] = useState(false);
   const [renderBusy, setRenderBusy] = useState(false);
   const [renderBatch, setRenderBatch] = useState<RenderViewsResponse | null>(null);
+
+  const cinematicRef = useRef<{
+    keyframes: CyclesWalkthroughKeyframeDto[];
+    startTime: number;
+    durationMs: number;
+  } | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const builtRef = useRef<BuiltBuildingScene | null>(null);
   const interiorDecorRef = useRef<THREE.Group | null>(null);
   const exteriorDecorRef = useRef<BuiltExteriorDecor | null>(null);
+  const streetRef = useRef<BuiltStreetContext | null>(null);
+  const skyEnvRef = useRef<ProceduralSkyResult | null>(null);
+  const skyModeRef = useRef<SkyMode | null>(null);
   const texRef = useRef<THREE.CanvasTexture | null>(null);
-  const extTexRef = useRef<THREE.CanvasTexture | null>(null);
+  const extPbrRef = useRef<PbrTextureSet | null>(null);
   const orbitRef = useRef<OrbitControls | null>(null);
   const fpRef = useRef<FirstPersonController | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sunRef = useRef<THREE.DirectionalLight | null>(null);
+  const fillRef = useRef<THREE.DirectionalLight | null>(null);
   const hemiRef = useRef<THREE.HemisphereLight | null>(null);
 
   useEffect(() => {
@@ -289,18 +349,15 @@ export function BuildingViewer3D() {
     const orbit = orbitRef.current;
     const built = builtRef.current;
     if (!camera || !orbit || !built) return;
-    const w = model.plot.width_mm;
-    const d = model.plot.depth_mm;
-    const hMm = built.metadata.building_height_m * 1000;
-    const center = modelToThree(w / 2, d / 2, hMm * 0.42);
-    const span = Math.max(w, d) * 0.00145;
-
-    if (preset === "elevation") camera.position.set(center.x, center.y + 0.5, center.z + span * 1.38);
-    else if (preset === "garden") camera.position.set(center.x - span * 0.72, Math.max(6, span * 0.55), center.z - span * 0.92);
-    else if (preset === "side") camera.position.set(center.x + span * 1.25, Math.max(5.5, span * 0.48), center.z + span * 0.25);
-    else if (preset === "aerial") camera.position.set(center.x + span * 0.55, Math.max(14, span * 1.15), center.z + span * 0.75);
-    else camera.position.set(center.x + span * 0.62, Math.max(5.2, span * 0.36), center.z + span * 1.15);
-    orbit.target.copy(center);
+    const gs = exteriorPlan?.boundary_wall.gate_start_mm;
+    const ge = exteriorPlan?.boundary_wall.gate_end_mm;
+    const gateMid = gs && ge ? { x: (gs.x + ge.x) / 2, y: (gs.y + ge.y) / 2 } : null;
+    const mapped = preset === "dusk" ? "front" : preset;
+    const pose = computeCameraPreset(model, built.metadata.building_height_m, mapped, gateMid);
+    camera.fov = pose.fov;
+    camera.updateProjectionMatrix();
+    camera.position.copy(pose.position);
+    orbit.target.copy(pose.target);
     orbit.update();
   };
 
@@ -326,17 +383,24 @@ export function BuildingViewer3D() {
     const parapetHex = matSpec?.parapet_hex ?? (state.exteriorMaterial === "brick" ? "#c88a68" : state.exteriorMaterial === "teak" ? "#8a5b32" : state.exteriorMaterial === "basalt" ? "#4e555d" : "#dcd3c3");
     const doorHex = matSpec?.wood_hex ?? (state.exteriorMaterial === "teak" ? "#6e4321" : "#85522a");
 
-    if (extTexRef.current) {
-      extTexRef.current.dispose();
-      extTexRef.current = null;
+    if (extPbrRef.current) {
+      extPbrRef.current.map.dispose();
+      extPbrRef.current.normalMap?.dispose();
+      extPbrRef.current.roughnessMap?.dispose();
+      extPbrRef.current = null;
     }
-    const extTex = makeExteriorTexture(state.exteriorMaterial as ExteriorMaterialKeyDto, swatchHex);
-    if (extTex) {
-      extTexRef.current = extTex;
-      materials.wallExterior.map = extTex;
+    const pbrSize = presentationMode ? 2048 : 1024;
+    const extPbr = makePbrSet(state.exteriorMaterial as ExteriorMaterialKeyDto, swatchHex, pbrSize);
+    if (extPbr) {
+      extPbrRef.current = extPbr;
+      materials.wallExterior.map = extPbr.map;
+      materials.wallExterior.normalMap = extPbr.normalMap;
+      materials.wallExterior.roughnessMap = extPbr.roughnessMap;
       materials.wallExterior.color.setHex(0xffffff);
     } else {
       materials.wallExterior.map = null;
+      materials.wallExterior.normalMap = null;
+      materials.wallExterior.roughnessMap = null;
       materials.wallExterior.color.set(swatchHex);
     }
     materials.wallExterior.roughness = matSpec?.roughness ?? 0.85;
@@ -473,16 +537,76 @@ export function BuildingViewer3D() {
 
   const rebuildExteriorDecor = () => {
     const scene = sceneRef.current;
-    if (!scene) return;
+    const built = builtRef.current;
+    if (!scene || !built) return;
     if (exteriorDecorRef.current) {
-      scene.remove(exteriorDecorRef.current.group);
+      exteriorDecorRef.current.group.parent?.remove(exteriorDecorRef.current.group);
       exteriorDecorRef.current.dispose();
       exteriorDecorRef.current = null;
     }
-    if (tab !== "exterior" || !exteriorPlan) return;
-    const builtExt = buildExteriorDecor(exteriorPlan, state.lightingValue >= 72);
-    scene.add(builtExt.group);
-    exteriorDecorRef.current = builtExt;
+    if (streetRef.current) {
+      scene.remove(streetRef.current.group);
+      streetRef.current.dispose();
+      streetRef.current = null;
+    }
+    if (tab !== "exterior") {
+      setUnsupportedCount(0);
+      return;
+    }
+    // Extended road, kerb, curb cut, trees & illustrative neighbours (kept separate from exported house GLB)
+    const street = buildStreetContext(model, exteriorPlan, presentationMode, state.lightingValue >= 72);
+    scene.add(street.group);
+    streetRef.current = street;
+
+    if (exteriorPlan) {
+      const builtExt = buildExteriorDecor(
+        exteriorPlan,
+        state.lightingValue >= 72,
+        built.roofPatches,
+        presentationMode,
+      );
+      builtExt.debugOverlay.visible = showSupportDebug;
+      // Attach INSIDE built.root so GLB/glTF export includes all visible exterior decor!
+      built.root.add(builtExt.group);
+      exteriorDecorRef.current = builtExt;
+      setUnsupportedCount(builtExt.unsupportedCount);
+    }
+    // Keep Day/Golden/Night lighting & cached shadow maps consistent after async exterior rebuild!
+    if (sunRef.current && hemiRef.current && rendererRef.current) {
+      applyLighting(
+        scene,
+        sunRef.current,
+        fillRef.current,
+        hemiRef.current,
+        rendererRef.current,
+        state.lightingValue,
+        model.plot.road_side,
+        interiorDecorRef.current,
+        exteriorDecorRef.current?.group ?? null,
+        modelToThree(model.plot.width_mm / 2, model.plot.depth_mm / 2, 0),
+      );
+    }
+  };
+
+  const syncSkyEnv = (mode: SkyMode) => {
+    const scene = sceneRef.current;
+    const renderer = rendererRef.current;
+    if (!scene || !renderer || skyModeRef.current === mode) return;
+    if (skyEnvRef.current) {
+      scene.remove(skyEnvRef.current.skyDome);
+      skyEnvRef.current.dispose();
+      skyEnvRef.current = null;
+    }
+    try {
+      const sunDir = sunVectorForRoadSide(model.plot.road_side, mode === "day" ? 0.18 : mode === "night" ? 0.92 : 0.56);
+      const env = buildProceduralSkyEnv(renderer, mode, sunDir);
+      skyEnvRef.current = env;
+      skyModeRef.current = mode;
+      scene.environment = env.envMap;
+      scene.add(env.skyDome);
+    } catch {
+      /* gracefully fall back on devices without PMREM support */
+    }
   };
 
   useEffect(() => {
@@ -490,13 +614,13 @@ export function BuildingViewer3D() {
     if (!container) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xf1e5d3);
-    scene.fog = new THREE.Fog(0xf1e5d3, 30, 80);
+    scene.background = new THREE.Color(0xcbe0f2);
+    scene.fog = new THREE.Fog(0xd8e5ef, 48, 125);
     sceneRef.current = scene;
 
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 520;
-    const camera = new THREE.PerspectiveCamera(48, width / height, 0.1, 140);
+    const camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 260);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({
@@ -504,32 +628,41 @@ export function BuildingViewer3D() {
       powerPreference: "high-performance",
       preserveDrawingBuffer: true,
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.shadowMap.autoUpdate = false;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.08;
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
-    const hemi = new THREE.HemisphereLight(0xfffaf0, 0xbcae97, 0.85);
+    const hemi = new THREE.HemisphereLight(0xdceeff, 0xa89b84, 0.95);
     scene.add(hemi);
     hemiRef.current = hemi;
-    const sun = new THREE.DirectionalLight(0xffcf94, 1.25);
+    const sun = new THREE.DirectionalLight(0xffd296, 1.8);
     sun.position.set(18, 18, 16);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.radius = 2.5;
+    sun.shadow.normalBias = 0.025;
     sun.shadow.camera.near = 2;
-    sun.shadow.camera.far = 75;
+    sun.shadow.camera.far = 85;
     sun.shadow.camera.left = -24;
     sun.shadow.camera.right = 24;
     sun.shadow.camera.top = 24;
     sun.shadow.camera.bottom = -24;
     scene.add(sun);
     sunRef.current = sun;
+
+    // Soft cool sky-bounce fill opposite the sun (no shadows) so shadowed walls stay rich & textured
+    const fill = new THREE.DirectionalLight(0xbcd6f0, 0.52);
+    fill.position.set(-16, 14, -14);
+    fill.castShadow = false;
+    scene.add(fill);
+    fillRef.current = fill;
 
     const orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enableDamping = true;
@@ -547,10 +680,38 @@ export function BuildingViewer3D() {
     builtRef.current = built;
     setMeta(built.metadata);
 
+    // Center directional light target & shadow frustum tightly on building + plot bounds!
+    const plotCenter = modelToThree(model.plot.width_mm / 2, model.plot.depth_mm / 2, 0);
+    sun.target.position.copy(plotCenter);
+    scene.add(sun.target);
+    const halfSpan = Math.max(12, Math.max(built.metadata.plot_bounds_m.width, built.metadata.plot_bounds_m.depth) * 0.96);
+    sun.shadow.mapSize.set(presentationMode ? 4096 : 2048, presentationMode ? 4096 : 2048);
+    sun.shadow.camera.left = -halfSpan;
+    sun.shadow.camera.right = halfSpan;
+    sun.shadow.camera.top = halfSpan;
+    sun.shadow.camera.bottom = -halfSpan;
+    sun.shadow.camera.near = 2;
+    sun.shadow.camera.far = halfSpan * 4 + 35;
+    sun.shadow.bias = -0.00025;
+    sun.shadow.normalBias = 0.025;
+    sun.shadow.camera.updateProjectionMatrix();
+
+    syncSkyEnv(lightingModeOf(state.lightingValue));
     applyExteriorAndInteriorMaterials(built);
     rebuildInteriorDecor();
     rebuildExteriorDecor();
-    applyLighting(scene, sun, hemi, renderer, state.lightingValue, interiorDecorRef.current, exteriorDecorRef.current?.group ?? null);
+    applyLighting(
+      scene,
+      sun,
+      fill,
+      hemi,
+      renderer,
+      state.lightingValue,
+      model.plot.road_side,
+      interiorDecorRef.current,
+      exteriorDecorRef.current?.group ?? null,
+      plotCenter,
+    );
 
     const onResize = () => {
       const w = container.clientWidth || 800;
@@ -567,8 +728,39 @@ export function BuildingViewer3D() {
       rafId = requestAnimationFrame(animate);
       const dt = (now - lastTime) / 1000;
       lastTime = now;
-      if (orbit.enabled) orbit.update();
-      else fp.update(dt);
+      const cin = cinematicRef.current;
+      if (cin && cin.keyframes.length >= 2) {
+        const elapsed = now - cin.startTime;
+        if (elapsed >= cin.durationMs) {
+          cinematicRef.current = null;
+          orbit.enabled = true;
+          setCinematicActive(false);
+          setStatusMsg("Cinematic path preview finished.");
+        } else {
+          const u = elapsed / cin.durationMs;
+          const f = u * (cin.keyframes.length - 1);
+          const i0 = Math.floor(f);
+          const i1 = Math.min(cin.keyframes.length - 1, i0 + 1);
+          const t = f - i0;
+          const k0 = cin.keyframes[i0];
+          const k1 = cin.keyframes[i1];
+          camera.position.set(
+            k0.three_position_m[0] + (k1.three_position_m[0] - k0.three_position_m[0]) * t,
+            k0.three_position_m[1] + (k1.three_position_m[1] - k0.three_position_m[1]) * t,
+            k0.three_position_m[2] + (k1.three_position_m[2] - k0.three_position_m[2]) * t,
+          );
+          orbit.target.set(
+            k0.three_target_m[0] + (k1.three_target_m[0] - k0.three_target_m[0]) * t,
+            k0.three_target_m[1] + (k1.three_target_m[1] - k0.three_target_m[1]) * t,
+            k0.three_target_m[2] + (k1.three_target_m[2] - k0.three_target_m[2]) * t,
+          );
+          camera.lookAt(orbit.target);
+        }
+      } else if (orbit.enabled) {
+        orbit.update();
+      } else {
+        fp.update(dt);
+      }
       renderer.render(scene, camera);
     };
     rafId = requestAnimationFrame(animate);
@@ -580,17 +772,30 @@ export function BuildingViewer3D() {
       fp.detach();
       built.dispose();
       if (exteriorDecorRef.current) {
-        scene.remove(exteriorDecorRef.current.group);
+        exteriorDecorRef.current.group.parent?.remove(exteriorDecorRef.current.group);
         exteriorDecorRef.current.dispose();
         exteriorDecorRef.current = null;
+      }
+      if (streetRef.current) {
+        scene.remove(streetRef.current.group);
+        streetRef.current.dispose();
+        streetRef.current = null;
+      }
+      if (skyEnvRef.current) {
+        scene.remove(skyEnvRef.current.skyDome);
+        skyEnvRef.current.dispose();
+        skyEnvRef.current = null;
+        skyModeRef.current = null;
       }
       if (texRef.current) {
         texRef.current.dispose();
         texRef.current = null;
       }
-      if (extTexRef.current) {
-        extTexRef.current.dispose();
-        extTexRef.current = null;
+      if (extPbrRef.current) {
+        extPbrRef.current.map.dispose();
+        extPbrRef.current.normalMap?.dispose();
+        extPbrRef.current.roughnessMap?.dispose();
+        extPbrRef.current = null;
       }
       renderer.dispose();
       builtRef.current = null;
@@ -601,6 +806,7 @@ export function BuildingViewer3D() {
       rendererRef.current = null;
       sceneRef.current = null;
       sunRef.current = null;
+      fillRef.current = null;
       hemiRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -613,18 +819,28 @@ export function BuildingViewer3D() {
     rebuildInteriorDecor();
     rebuildExteriorDecor();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.exteriorMaterial, extMaterials, paletteKey, wallTexture, ceilingStyle, selectedRoomId, activeFloorIdx, tab, roomPlans, exteriorPlan]);
+  }, [state.exteriorMaterial, extMaterials, paletteKey, wallTexture, ceilingStyle, selectedRoomId, activeFloorIdx, tab, roomPlans, exteriorPlan, presentationMode]);
+
+  useEffect(() => {
+    if (exteriorDecorRef.current) {
+      exteriorDecorRef.current.debugOverlay.visible = showSupportDebug;
+    }
+  }, [showSupportDebug]);
 
   useEffect(() => {
     if (!sceneRef.current || !sunRef.current || !hemiRef.current || !rendererRef.current) return;
+    syncSkyEnv(lightingModeOf(state.lightingValue));
     applyLighting(
       sceneRef.current,
       sunRef.current,
+      fillRef.current,
       hemiRef.current,
       rendererRef.current,
       state.lightingValue,
+      model.plot.road_side,
       interiorDecorRef.current,
       exteriorDecorRef.current?.group ?? null,
+      modelToThree(model.plot.width_mm / 2, model.plot.depth_mm / 2, 0),
     );
   }, [state.lightingValue]);
 
@@ -780,6 +996,36 @@ export function BuildingViewer3D() {
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Export failed.");
     }
+  };
+
+  const exportGlbBlob = async (): Promise<Blob | null> => {
+    const built = builtRef.current;
+    if (!built) return null;
+    try {
+      const result = await exportObjectToGltf(built.root, { binary: true, onlyVisible: false });
+      return result instanceof ArrayBuffer ? new Blob([result], { type: "model/gltf-binary" }) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const startCinematicPreview = (plan: CyclesWalkthroughPlanDto) => {
+    const orbit = orbitRef.current;
+    const camera = cameraRef.current;
+    if (!orbit || !camera || plan.keyframes.length < 2) return;
+    setWalkthrough(false);
+    setSubMode("3d");
+    orbit.enabled = false;
+    const fov = (2 * Math.atan(24 / (2 * plan.keyframes[0].lens_mm)) * 180) / Math.PI;
+    camera.fov = Math.max(20, Math.min(75, fov));
+    camera.updateProjectionMatrix();
+    cinematicRef.current = {
+      keyframes: plan.keyframes,
+      startTime: performance.now(),
+      durationMs: plan.duration_sec * 1000,
+    };
+    setCinematicActive(true);
+    setStatusMsg(`Previewing "${plan.label}" spline (Live 3D preview — not path-traced Cycles)`);
   };
 
   const captureSnapshot = () => {
@@ -1005,10 +1251,55 @@ export function BuildingViewer3D() {
 
         {exteriorPlan && (
           <div className="helper" style={{ fontSize: "0.71rem", lineHeight: 1.35 }}>
-            {exteriorPlan.landscaping.open_area_sqm} m² garden · {exteriorPlan.landscaping.trees.length} tree(s) · {exteriorPlan.parking_and_driveway.bays.length} bay(s) · {exteriorPlan.exterior_lights.length} exterior light(s).
-            <span style={{ display: "block", opacity: 0.8 }}>Wall height &amp; curb cut: UNVERIFIED bylaws.</span>
+            {exteriorPlan.landscaping.open_area_sqm} m² garden · {exteriorPlan.landscaping.trees.length} tree(s) · {exteriorPlan.parking_and_driveway.bays.length} bay(s) · {exteriorPlan.exterior_lights.length} light(s) · {exteriorPlan.support_report?.roof_patch_count ?? 0} roof slab(s).
+            <span style={{ display: "block", opacity: 0.85 }}>
+              Support check: {unsupportedCount === 0 ? "all checked bases seated (visual only)" : `${unsupportedCount} unsupported!`} · Neighbours: ILLUSTRATIVE.
+            </span>
           </div>
         )}
+
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", fontSize: "0.72rem" }}>
+          <button
+            type="button"
+            className={`toggle-chip ${presentationMode ? "active" : ""}`}
+            style={{ padding: "3px 8px", fontSize: "0.7rem" }}
+            onClick={() => setPresentationMode((v) => !v)}
+          >
+            {presentationMode ? "Presentation (2K)" : "Interactive (1K)"}
+          </button>
+          <button
+            type="button"
+            className={`toggle-chip ${showSupportDebug ? "active" : ""}`}
+            style={{ padding: "3px 8px", fontSize: "0.7rem" }}
+            onClick={() => setShowSupportDebug((v) => !v)}
+          >
+            Support overlay
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ padding: "3px 8px", fontSize: "0.7rem" }}
+            onClick={() => {
+              const r = rendererRef.current;
+              const s = sceneRef.current;
+              const c = cameraRef.current;
+              if (!r || !s || !c) return;
+              const prevPR = r.getPixelRatio();
+              r.setPixelRatio(Math.min(3, Math.max(2, prevPR * 1.5)));
+              r.shadowMap.needsUpdate = true;
+              r.render(s, c);
+              const url = r.domElement.toDataURL("image/png");
+              r.setPixelRatio(prevPR);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `${model.project.id}-hq-still.png`;
+              a.click();
+              setStatusMsg("High-res still PNG downloaded.");
+            }}
+          >
+            2× Still PNG
+          </button>
+        </div>
 
         <div className="inspector-section" style={{ gap: 5 }}>
           <div className="card-head">
@@ -1026,6 +1317,25 @@ export function BuildingViewer3D() {
         <button type="button" className="btn btn-primary btn-sm" onClick={() => void generateFiveViews()}>
           <SparkleIcon size={15} /><span>Photorealistic renders (5 views)</span>
         </button>
+
+        <button type="button" className="btn btn-sm" onClick={() => setCyclesModalOpen(true)}>
+          <SparkleIcon size={15} /><span>Ultra-Realistic (Blender Cycles)</span>
+        </button>
+
+        {cinematicActive && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              cinematicRef.current = null;
+              if (orbitRef.current) orbitRef.current.enabled = true;
+              setCinematicActive(false);
+              setStatusMsg("Cinematic preview stopped.");
+            }}
+          >
+            Stop Camera Path
+          </button>
+        )}
 
         <AskArchMindCard placeholder='e.g. "brick", "night", or edit request' busy={askBusy} reply={askReply} onSubmit={handleAsk} />
       </>
@@ -1385,6 +1695,17 @@ export function BuildingViewer3D() {
           </div>
         </div>
       )}
+      <CyclesRenderModal
+        open={cyclesModalOpen}
+        model={model}
+        materialKey={state.exteriorMaterial}
+        facadeStyle={facadeStyle}
+        lightingMode={lightingModeOf(state.lightingValue)}
+        exteriorPlan={exteriorPlan}
+        exportGlbBlob={exportGlbBlob}
+        onPreviewWalkthrough={startCinematicPreview}
+        onClose={() => setCyclesModalOpen(false)}
+      />
     </StudioShell>
   );
 }

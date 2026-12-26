@@ -499,6 +499,23 @@ export interface LandscapingSpecDto {
   irrigation_note: string;
 }
 
+export interface PlanterPlacementDto {
+  id: string;
+  position_mm: { x: number; y: number };
+  base_z_mm: number;
+  width_mm: number;
+  depth_mm: number;
+  height_mm: number;
+}
+
+export interface SupportReportDto {
+  roof_patch_count: number;
+  repositioned_elements: string[];
+  omitted_elements: string[];
+  ambiguous_zones: string[];
+  structural_disclaimer: string;
+}
+
 export interface BalconyTerraceSpecDto {
   railing_style: BalconyRailingDto;
   railing_height_mm: number;
@@ -511,6 +528,7 @@ export interface BalconyTerraceSpecDto {
   pergola_base_z_mm: number;
   pergola_height_mm: number;
   planter_positions_mm: Array<{ x: number; y: number }>;
+  placed_planters?: PlanterPlacementDto[];
   planter_z_mm: number;
   waterproofing_note: string;
 }
@@ -537,6 +555,7 @@ export interface ExteriorDesignPlanDto {
   landscaping: LandscapingSpecDto;
   balcony_and_terrace: BalconyTerraceSpecDto;
   exterior_lights: ExteriorLightFixtureDto[];
+  support_report?: SupportReportDto;
   render_prompt: string;
   disclaimers: string[];
 }
@@ -760,4 +779,234 @@ export async function downloadBlobFromPost(
   a.click();
   URL.revokeObjectURL(url);
   return filename;
+}
+
+// ---------------------------------------------------------------------------
+// Ultra-Realistic Mode — Blender Cycles rendering, GI, reflections & walkthroughs
+// ---------------------------------------------------------------------------
+
+export type CyclesQualityPresetDto = "draft" | "studio" | "print" | "custom";
+export type CyclesResolutionPresetDto = "1080p" | "4k" | "5k" | "custom";
+export type CyclesDeviceDto = "CPU" | "OPTIX" | "CUDA" | "HIP" | "ONEAPI";
+export type CyclesRenderModeDto = "still" | "multi_view" | "walkthrough";
+export type CyclesWalkthroughPresetDto =
+  | "street_approach"
+  | "golden_orbit"
+  | "interior_dolly"
+  | "full_showcase";
+
+export interface CyclesStatusDto {
+  blender_installed: boolean;
+  blender_path: string | null;
+  blender_version: string | null;
+  ffmpeg_installed: boolean;
+  ffmpeg_path: string | null;
+  cpu_cores: number;
+  default_device: CyclesDeviceDto;
+  supported_devices: CyclesDeviceDto[];
+  max_width_px: number;
+  max_height_px: number;
+  max_samples: number;
+  install_hint: string;
+  disclaimer: string;
+  resolution_presets: Record<string, [number, number]>;
+  quality_presets: Record<string, Record<string, number>>;
+  walkthrough_presets: Array<{ key: CyclesWalkthroughPresetDto; label: string }>;
+}
+
+export interface CyclesRenderSettingsDto {
+  quality_preset: CyclesQualityPresetDto;
+  resolution_preset: CyclesResolutionPresetDto;
+  width_px: number;
+  height_px: number;
+  samples: number;
+  adaptive_sampling: boolean;
+  adaptive_threshold: number;
+  use_denoising: boolean;
+  denoiser: "OPENIMAGEDENOISE" | "OPTIX" | "NONE";
+  max_bounces: number;
+  diffuse_bounces: number;
+  glossy_bounces: number;
+  transmission_bounces: number;
+  transparent_max_bounces: number;
+  volume_bounces: number;
+  sample_clamp_indirect: number;
+  glass_ior: number;
+  glass_roughness: number;
+  reflection_strength: number;
+  view_transform: "AgX" | "Filmic";
+  look: string;
+  exposure_ev: number;
+  lighting_mode: "day" | "golden" | "night";
+  device: CyclesDeviceDto;
+  cpu_threads: number;
+  material_key: string;
+  facade_style: string;
+  include_street_context: boolean;
+  include_illustrative_neighbors: boolean;
+  stamp_illustrative_watermark: boolean;
+}
+
+export interface CyclesCameraPoseDto {
+  id: string;
+  label: string;
+  blender_position_m: [number, number, number];
+  blender_target_m: [number, number, number];
+  three_position_m: [number, number, number];
+  three_target_m: [number, number, number];
+  lens_mm: number;
+  fov_y_deg: number;
+  fstop: number;
+  use_dof: boolean;
+}
+
+export interface CyclesWalkthroughKeyframeDto {
+  frame: number;
+  time_sec: number;
+  blender_position_m: [number, number, number];
+  blender_target_m: [number, number, number];
+  three_position_m: [number, number, number];
+  three_target_m: [number, number, number];
+  lens_mm: number;
+}
+
+export interface CyclesWalkthroughPlanDto {
+  preset: CyclesWalkthroughPresetDto;
+  label: string;
+  duration_sec: number;
+  fps: number;
+  total_frames: number;
+  keyframes: CyclesWalkthroughKeyframeDto[];
+  description: string;
+}
+
+export interface CyclesRenderRequestDto {
+  model: BuildingModel;
+  mode: CyclesRenderModeDto;
+  camera_id: string;
+  walkthrough_preset: CyclesWalkthroughPresetDto;
+  walkthrough_duration_sec: number;
+  walkthrough_fps: number;
+  settings: CyclesRenderSettingsDto;
+  exterior_plan?: Record<string, unknown> | null;
+  has_attached_glb?: boolean;
+  allow_unvalidated_draft?: boolean;
+}
+
+export interface CyclesSceneSpecDto {
+  project_id: string;
+  project_name: string;
+  model_version: number;
+  validation_valid: boolean;
+  validation_issues: string[];
+  mode: CyclesRenderModeDto;
+  cameras: CyclesCameraPoseDto[];
+  walkthrough: CyclesWalkthroughPlanDto | null;
+  is_illustrative: true;
+  illustrative_label: string;
+}
+
+export interface CyclesJobRecordDto {
+  job_id: string;
+  project_id: string;
+  mode: CyclesRenderModeDto;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  progress_pct: number;
+  command_preview: string;
+  log_tail: string;
+  error_message: string | null;
+  artifacts: string[];
+  is_illustrative: true;
+  illustrative_label: string;
+}
+
+export async function fetchCyclesStatus(): Promise<CyclesStatusDto> {
+  const res = await fetch(`${API_BASE}/api/studio/cycles/status`);
+  if (!res.ok) throw new Error(`Cycles status failed (${res.status})`);
+  return (await res.json()) as CyclesStatusDto;
+}
+
+export async function planCyclesScene(req: CyclesRenderRequestDto): Promise<CyclesSceneSpecDto> {
+  const res = await fetch(`${API_BASE}/api/studio/cycles/plan`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) throw new Error(`Cycles plan failed (${res.status})`);
+  return (await res.json()) as CyclesSceneSpecDto;
+}
+
+export async function downloadCyclesBundleZip(
+  req: CyclesRenderRequestDto,
+  glbBlob?: Blob | null,
+): Promise<string> {
+  const form = new FormData();
+  form.append("request_json", JSON.stringify(req));
+  if (glbBlob) form.append("model_glb", glbBlob, "model.glb");
+  const res = await fetch(`${API_BASE}/api/studio/cycles/bundle`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const raw = await res.text();
+    throw new Error(`Bundle export failed (${res.status}): ${raw.slice(0, 220)}`);
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get("content-disposition") ?? "";
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] ?? `${req.model.project.id}_cycles_${req.mode}.zip`;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+  return filename;
+}
+
+export async function startCyclesJob(
+  req: CyclesRenderRequestDto,
+  glbBlob?: Blob | null,
+): Promise<CyclesJobRecordDto> {
+  const form = new FormData();
+  form.append("request_json", JSON.stringify(req));
+  if (glbBlob) form.append("model_glb", glbBlob, "model.glb");
+  const res = await fetch(`${API_BASE}/api/studio/cycles/jobs`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const raw = await res.text();
+    let msg = raw.slice(0, 240);
+    try {
+      const parsed = JSON.parse(raw) as { detail?: string | { message?: string } };
+      if (typeof parsed.detail === "string") msg = parsed.detail;
+      else if (parsed.detail?.message) msg = parsed.detail.message;
+    } catch {
+      /* keep raw */
+    }
+    throw new Error(msg);
+  }
+  return (await res.json()) as CyclesJobRecordDto;
+}
+
+export async function pollCyclesJob(jobId: string): Promise<CyclesJobRecordDto> {
+  const res = await fetch(`${API_BASE}/api/studio/cycles/jobs/${encodeURIComponent(jobId)}`);
+  if (!res.ok) throw new Error(`Job poll failed (${res.status})`);
+  return (await res.json()) as CyclesJobRecordDto;
+}
+
+export async function cancelCyclesJob(jobId: string): Promise<CyclesJobRecordDto> {
+  const res = await fetch(`${API_BASE}/api/studio/cycles/jobs/${encodeURIComponent(jobId)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`Cancel failed (${res.status})`);
+  return (await res.json()) as CyclesJobRecordDto;
+}
+
+export function cyclesArtifactUrl(jobId: string, filename: string): string {
+  return `${API_BASE}/api/studio/cycles/jobs/${encodeURIComponent(jobId)}/artifacts/${encodeURIComponent(filename)}`;
 }
